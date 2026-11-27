@@ -24,17 +24,24 @@ The approved plan is in `C:\Users\Vansh Khosla\.claude\plans\linear-mixing-spark
   - Messenger caps its pixel ratio at 1.15.
   - Full notes go in `docs/reference-study/`.
 
-**In progress:** Stage 1 tooling (Stage 1 changes nothing without `?debug=1`):
+**Stage 1 tooling: done, commit `9c45e14`.** Nothing changes without `?debug=1`. It added:
 - the Windows study driver (`tools/abeto-movement-reference.mjs`);
 - `docs/reference-study/`;
 - the debug-only motion probe (`window.__CLOCKWORK_MOTION__`) with its on-screen interval strip;
 - per-pass GPU timing under `?debug=1`;
-- the benchmark's `--headed` / `--motion` / `--ab` / `--trace` flags;
+- the benchmark's `--headed` / `--motion` / `--ab` / `--trace` flags, and naming of the long tasks behind each stall;
 - differential fixtures (`apps/client/src/courier/differential.test.ts`).
 
+Checks: typecheck, 809 client unit tests, 58 render unit tests, tools, build and the 6 browser tests all pass.
+
+Baseline for Stage 2 A/B runs: `artifacts/bench/stage1-dist`, which the `bench-stage1` launch entry serves on port 5181.
+
+First reading, from one headless smoke run of `--motion` (not yet on the visible 144 Hz panel):
+- Three stalls after TAKE A WALK: 2.75 s, 3.58 s and 1.93 s.
+- The first was `animate()` taking 1,856 ms while it built the walk lazily, plus 729 ms in `onpointerdown`. Two shader programs were built.
+
 **Next**
-1. Verify and commit Stage 1.
-2. Restart Claude Code so the REA tools load: resume with `claude --continue`, then the owner types `/reverse-engineer-anything`.
+1. Restart Claude Code so the REA tools load: resume with `claude --continue`, then the owner types `/reverse-engineer-anything`.
 3. Book visible-window runs with the owner: mains power, fullscreen on the 144 Hz panel, hands off for about 6–10 minutes per A/B.
 4. Measure the stutter, and hold the study session (Messenger, KODE, one Coastal World archive attempt).
 5. Then Stage 2: remove only the hitches the measurement pins down.
