@@ -470,6 +470,9 @@ const BOIL_FRAMES = 997;
 
 const debugIndex: Record<DebugView, number> = { final: 0, color: 1, "surface-id": 2, depth: 3, normals: 4, mask: 5 };
 
+/** The passes of a frame, in drawing order, as a pass hook hears of them (see IllustratedComposer.setPassHook). */
+export type ComposerPass = "prepass" | "painted" | "line" | "smooth" | "overlay";
+
 export class IllustratedComposer {
   private readonly target: WebGLRenderTarget;
   private readonly quadScene = new Scene();
@@ -481,6 +484,8 @@ export class IllustratedComposer {
   private prepass: ShaderMaterial | null = null;
   /** The smoothing pass (see setSmoothing): where the line pass draws to, and the quad that smooths it onto the screen. */
   private smooth: { target: WebGLRenderTarget; material: ShaderMaterial; scene: Scene } | null = null;
+  /** Told as each pass of render() begins (see setPassHook). */
+  private passHook: ((pass: ComposerPass) => void) | null = null;
 
   constructor(private readonly renderer: WebGLRenderer) {
     this.target = new WebGLRenderTarget(1, 1, {
@@ -647,6 +652,14 @@ export class IllustratedComposer {
 
   get depthPrepass(): boolean { return this.prepass !== null; }
 
+  /**
+   * Have `hook` told as each pass of render() begins, in drawing order: the depth prepass, the painted scene (with the
+   * shadow map, which the renderer draws inside it), the line pass, the smoothing pass and the overlays. A pass that
+   * does not run this frame is not reported. A GPU timer uses it to time each pass on its own: WebGL allows only one
+   * timer query at a time, so the passes' queries follow one another. Null (the default) reports nothing.
+   */
+  setPassHook(hook: ((pass: ComposerPass) => void) | null) { this.passHook = hook; }
+
   /** The depth-only pass over the prepass layer. Shadows are left for the painted pass, which sees every caster. */
   private renderDepthFirst(world: Scene, camera: Camera) {
     const shadows = this.renderer.shadowMap as { autoUpdate: boolean; needsUpdate: boolean } | undefined;
@@ -687,12 +700,15 @@ export class IllustratedComposer {
       uniforms.uFar!.value = clip.far;
     }
     uniforms.uOrthographic!.value = clip.isOrthographicCamera === true;
+    const hook = this.passHook;
     const previousAutoClear = this.renderer.autoClear;
     // Each buffer is cleared once, by hand: the scene (and its depth prepass) draw onto it without clearing again.
     this.renderer.autoClear = false;
+    // The clear belongs to whichever pass draws first, so the passes together cover the whole frame.
+    hook?.(this.prepass ? "prepass" : "painted");
     this.renderer.setRenderTarget(this.target);
     this.renderer.clear();
-    if (this.prepass) this.renderDepthFirst(world, camera);
+    if (this.prepass) { this.renderDepthFirst(world, camera); hook?.("painted"); }
     this.renderer.render(world, camera);
     // The scene render has just brought the camera up to date: the line pass finds world positions from its matrices.
     (uniforms.uUnproject!.value as Matrix4).multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse);
@@ -701,14 +717,17 @@ export class IllustratedComposer {
     // With smoothing on, the line pass draws to a buffer and the smoothing pass brings it to the screen.
     const smooth = toScreenAsSrgb && uniforms.uDebug!.value === 0 ? this.smooth : null;
     uniforms.uSmoothOut!.value = smooth ? 1 : 0;
+    hook?.("line");
     if (smooth) {
       this.renderer.setRenderTarget(smooth.target);
       this.renderer.render(this.quadScene, this.quadCamera);
       (smooth.material.uniforms.uTexel!.value as Vector2).set(1 / this.resolution.x, 1 / this.resolution.y);
+      hook?.("smooth");
     }
     this.renderer.setRenderTarget(null);
     this.renderer.clear();
     this.renderer.render(smooth ? smooth.scene : this.quadScene, this.quadCamera);
+    if (overlays.length > 0) hook?.("overlay");
     for (const overlay of overlays) this.renderer.render(overlay.scene, overlay.camera);
     this.renderer.autoClear = previousAutoClear;
   }

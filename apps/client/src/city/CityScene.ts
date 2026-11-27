@@ -15,7 +15,8 @@ import { buildAmbient, type BuiltAmbient } from "./ambient";
 import { createHillTownWalkWorld } from "../courier/walkWorld";
 import { buildResidents, type BuiltResidents } from "./residents";
 import { buildAnimals, type BuiltAnimals } from "./animals";
-import { GpuTimer } from "./gpuTimer";
+import { GpuTimer, type GpuPass } from "./gpuTimer";
+import { MotionProbe, withoutCourier, type MotionHandle } from "./motionProbe";
 import { ResolutionGovernor } from "./resolution";
 import { Archipelago, archipelagoPlacements, archipelagoReach, islandsAskedFor, type ArchipelagoStats, type IslandPlacement } from "./archipelago";
 import type { LondonPlan } from "./londonPlan";
@@ -33,6 +34,8 @@ export type CityDiagnostics = {
   islands?: ArchipelagoStats;
   /** GPU time of the latest measured frame in milliseconds, where the browser can report it. */
   gpuMs?: number | null;
+  /** Debug only: that frame's GPU milliseconds for each composer pass (they add up to gpuMs); null without them. */
+  gpuPasses?: Record<GpuPass, number> | null;
   /** The drawing resolution, as a ratio of the window's own pixels. */
   pixelRatio?: number;
   /** Names of the scene's top-level parts (town, Lanternfall, launchers and gates, courier...), so tests can see what is drawn. */
@@ -55,6 +58,7 @@ type CourierDebug = { teleportToObjective(): void; teleportTo(x: number, z: numb
 type IslandsDebug = { focus(index: number): void; farDetail(reach: number | null): void };
 type CityWindow = Window & {
   __CLOCKWORK_CITY__?: () => CityDiagnostics; __CLOCKWORK_COURIER__?: CourierDebug; __CLOCKWORK_ISLANDS__?: IslandsDebug;
+  __CLOCKWORK_MOTION__?: MotionHandle;
   render_game_to_text?: () => string;
 };
 /** The OrbitControls settings the courier camera changes; they are put back when play ends. */
@@ -159,6 +163,8 @@ export class CityScene {
   /** 0 = the town look, 1 = the street look; eased toward the camera's situation (see atmosphere.ts). */
   private streetLook = 0;
   private readonly gpuTimer: GpuTimer;
+  /** Debug only: a row of numbers per frame for finding hitches, and the on-screen strip of frame intervals (motionProbe.ts). */
+  private motion: MotionProbe | null = null;
   /** Where the sound is heard from, and what it hears, reused from frame to frame (see updateSound). */
   private readonly listener: Listener = { mode: "title", x: 0, z: 0, rightX: 1, rightZ: 0, closeness: 0 };
   private readonly soundFrame: { mix: SoundFrame["mix"]; pets: PetVoice[] } = {
@@ -169,6 +175,7 @@ export class CityScene {
   private feet = 0;
 
   constructor(private readonly container: HTMLElement, private readonly options: CitySceneOptions) {
+    const debug = new URLSearchParams(window.location.search).get("debug") === "1";
     this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
     const canvas = this.renderer.domElement;
     try {
@@ -185,7 +192,9 @@ export class CityScene {
       canvas.tabIndex = 0;
       container.appendChild(canvas);
       this.composer = new IllustratedComposer(this.renderer);
-      this.gpuTimer = new GpuTimer(this.renderer.getContext() as WebGL2RenderingContext);
+      // One GPU query around each frame; under ?debug=1 one per composer pass instead, which add up to the same frame.
+      this.gpuTimer = new GpuTimer(this.renderer.getContext() as WebGL2RenderingContext, debug);
+      if (debug && this.gpuTimer.supported) this.composer.setPassHook((pass) => this.gpuTimer.pass(pass));
       // Drawn lines in a dark slate ink, and the whole image regraded through the London table.
       this.composer.setStyle(LINE_STYLE);
       this.composer.setInk(new THREE.Color(INK));
@@ -242,7 +251,7 @@ export class CityScene {
     canvas.addEventListener("webglcontextlost", this.onContextLost);
     window.addEventListener("resize", this.resize);
     document.addEventListener("visibilitychange", this.onVisibility);
-    this.debug = new URLSearchParams(window.location.search).get("debug") === "1" ? () => this.diagnostics() : null;
+    this.debug = debug ? () => this.diagnostics() : null;
     (window as CityWindow).render_game_to_text = this.textState;
     if (this.debug) {
       this.courierDebug = this.createCourierDebug();
@@ -254,6 +263,12 @@ export class CityScene {
         farDetail: (reach) => { this.farDetailReach = reach; this.applyLook(); },
       };
       (window as CityWindow).__CLOCKWORK_ISLANDS__ = this.islandsDebug;
+      // The strip of frame intervals shows unless `?strip=0`; each frame's GPU times per pass land on its row.
+      const strip = new URLSearchParams(window.location.search).get("strip") !== "0";
+      const motion = new MotionProbe({ passes: this.gpuTimer.supported, strip: strip ? document : null });
+      this.gpuTimer.onFrame = (frame, ms) => motion.resolvePasses(frame, ms);
+      this.motion = motion;
+      (window as CityWindow).__CLOCKWORK_MOTION__ = motion.handle;
     }
     this.applyMode();
     this.resize();
@@ -435,6 +450,8 @@ export class CityScene {
       animals: this.animals?.agents.length ?? 0,
       islands: this.archipelago?.stats,
       gpuMs: this.gpuTimer?.latest ?? null,
+      // Debug only, so render_game_to_text outside ?debug=1 reads as it did before the per-pass timers.
+      ...(this.debug ? { gpuPasses: this.gpuTimer?.passes() ?? null } : {}),
       pixelRatio: this.pixelRatio,
       camera: this.camera.position.toArray(), target: this.controls.target.toArray(), courier: this.courierDiagnostics(),
       parts: this.world.children.map((child) => child.name).filter((name) => name.length > 0) };
@@ -576,7 +593,10 @@ export class CityScene {
     if (this.city.anchor) this.city.anchor.rotation.z = this.anchorBase + anchorSwing(cycle);
   }
 
-  private animate = () => {
+  /** One frame; `time` is the requestAnimationFrame timestamp (absent on the very first, called directly). */
+  private animate = (time?: number) => {
+    // Debug only: the frame's script time is measured for the motion probe.
+    const began = this.motion ? performance.now() : 0;
     this.frame = requestAnimationFrame(this.animate);
     const rawDt = this.clock.getDelta();
     const dt = Math.min(rawDt, 0.2);
@@ -610,13 +630,37 @@ export class CityScene {
     this.easeLook(dt);
     // And far enough off that they would be specks, without their finest parts (kit.ts FINE_RADIUS).
     setFineReach(this.farDetailReach ?? fineReachFor(this.camera.fov, this.size.height * this.pixelRatio));
-    this.gpuTimer.begin();
+    // Under ?debug=1 the frame's GPU times carry its number, so they find its row in the motion probe when they arrive.
+    this.gpuTimer.begin(this.motion?.nextFrame);
     this.composer.render(this.world, this.camera, [{ scene: this.sky.overlay, camera: this.camera }]);
     this.gpuTimer.end();
     this.stats = { calls: this.renderer.info.render.calls, triangles: this.renderer.info.render.triangles };
     this.adaptResolution(rawDt);
     if (!this.ready) { this.ready = true; this.options.onReady?.(); }
+    if (this.motion) this.recordMotion(this.motion, time ?? began, rawDt, dt, began);
   };
+
+  /** Debug only: the frame's row for the motion probe (motionProbe.ts says what each number means). */
+  private recordMotion(motion: MotionProbe, time: number, rawDt: number, dt: number, began: number) {
+    const row = motion.row;
+    row.t = time;
+    if (motion.recording) {
+      row.rawDt = rawDt;
+      row.dt = dt;
+      row.gpuMs = this.gpuTimer.latest ?? -1;
+      row.ratio = this.pixelRatio;
+      row.programs = this.renderer.info.programs?.length ?? 0;
+      row.mode = this.mode === "play" ? 2 : this.mode === "explore" ? 1 : 0;
+      row.camX = this.camera.position.x;
+      row.camY = this.camera.position.y;
+      row.camZ = this.camera.position.z;
+      const courier = this.mode === "play" ? this.courier : null;
+      if (courier) courier.probeInto(row);
+      else withoutCourier(row);
+      row.scriptMs = performance.now() - began;
+    }
+    motion.record(row);
+  }
 
   /**
    * What the island sounds like this frame (soundscape.ts): heard from the courier while walking, and otherwise from
@@ -768,6 +812,7 @@ export class CityScene {
     this.animals?.dispose();
     this.composer.dispose();
     this.gpuTimer?.dispose();
+    this.motion?.dispose();
     this.gradeLut.dispose();
     this.renderer.dispose();
     canvas.remove();
@@ -776,5 +821,6 @@ export class CityScene {
     if (target.render_game_to_text === this.textState) delete target.render_game_to_text;
     if (this.courierDebug && target.__CLOCKWORK_COURIER__ === this.courierDebug) delete target.__CLOCKWORK_COURIER__;
     if (this.islandsDebug && target.__CLOCKWORK_ISLANDS__ === this.islandsDebug) delete target.__CLOCKWORK_ISLANDS__;
+    if (this.motion && target.__CLOCKWORK_MOTION__ === this.motion.handle) delete target.__CLOCKWORK_MOTION__;
   }
 }

@@ -237,6 +237,39 @@ describe("depth prepass and smoothing", () => {
     plain.dispose();
   });
 
+  it("tells a pass hook as each pass begins, in drawing order, skips passes that do not run, and says nothing without one", () => {
+    const { renderer, calls } = recorder();
+    const composer = new IllustratedComposer(renderer);
+    const world = new Scene();
+    const camera = new PerspectiveCamera();
+    const overlays = [{ scene: new Scene(), camera }];
+    // Each report notes how many draws came before it, so it shows which draw it heads.
+    const heard: string[] = [];
+    const draw = (withOverlay: boolean) => {
+      heard.length = 0;
+      calls.length = 0;
+      composer.render(world, camera, withOverlay ? overlays : []);
+      return calls.map((call) => call.scene);
+    };
+
+    composer.setPassHook((pass) => heard.push(`${pass}@${calls.length}`));
+    expect(draw(false)).toHaveLength(2);
+    expect(heard).toEqual(["painted@0", "line@1"]);
+
+    composer.setDepthPrepass(true);
+    composer.setSmoothing(true);
+    const all = draw(true);
+    expect(all).toHaveLength(5);
+    expect(all[0]).toBe(world);
+    expect(all[4]).toBe(overlays[0]!.scene);
+    expect(heard).toEqual(["prepass@0", "painted@1", "line@2", "smooth@3", "overlay@4"]);
+
+    composer.setPassHook(null);
+    expect(draw(true)).toEqual(all);
+    expect(heard).toEqual([]);
+    composer.dispose();
+  });
+
   it("finds scenery's line breaks itself, only where a line is drawn, from the world position behind each pixel", () => {
     const { renderer, calls } = recorder();
     const composer = new IllustratedComposer(renderer);

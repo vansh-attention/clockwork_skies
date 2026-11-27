@@ -1,5 +1,46 @@
 Original prompt: in the gh repo clockwork_london, use reverse-engineer-anything and .claude/abeto-messenger as inspiration to rebuild the entire Clockwork city as London, iterating until the city feels as realistic and inhabited as Abeto Messenger.
 
+## Movement and graphics pass (2026-11-27, branch feat/islands): handoff
+
+Goal, in the owner's words: "work on the graphics and rendering and use the /reverse-engineer-anything skill in prominent games of this style to make the movement better."
+
+The approved plan is in `C:\Users\Vansh Khosla\.claude\plans\linear-mixing-sparkle.md`. Read it before continuing.
+
+**The owner's decisions**
+- Problem to fix: stutter and hitches.
+- Movement: click a spot, and she walks there by herself round houses and people. Hold-to-steer was not chosen.
+- Camera: right-drag turns the view, and a short right click jumps. Left-drag also still turns it.
+- Graphics priorities, in order: smoother frame rate, richer light and depth, livelier world.
+- Games to study: Messenger, and Coastal World, which is offline, so KODE Sports Club stands in as the live click-to-move example.
+
+**Done**
+- Checkpoint commit `857d310` saves the earlier sessions' work.
+- Baseline build in `artifacts/bench/baseline-dist/` (gitignored). The `bench-baseline` entry in `.claude/launch.json` serves it on port 5180.
+- REA is registered for Claude Code, pinned to `rea-agents@6.7.0`. This machine's Node 24.20.0 is below the 24.22.1 that 6.8.0 and later need.
+  - Backups: `C:\Users\Vansh Khosla\.claude.json.rea.backup`, and the old version-41 skill at `C:\Users\Vansh Khosla\.claude\skill-backups\reverse-engineer-anything-v41`.
+- Studied from Messenger's shipped code on disk (`D:/Projects/Game-3JA/analysis/messenger/sources/App3D-DwM1eiaC.js`) and Coastal World's archived bundles. Neither game has click-to-move; both steer toward a held pointer.
+  - Messenger counts a click as a release within 25 px and 0.5 s. A right click released within 0.5 s jumps.
+  - Messenger's camera swings behind the player at 0.03 a frame.
+  - Messenger caps its pixel ratio at 1.15.
+  - Full notes go in `docs/reference-study/`.
+
+**In progress:** Stage 1 tooling (Stage 1 changes nothing without `?debug=1`):
+- the Windows study driver (`tools/abeto-movement-reference.mjs`);
+- `docs/reference-study/`;
+- the debug-only motion probe (`window.__CLOCKWORK_MOTION__`) with its on-screen interval strip;
+- per-pass GPU timing under `?debug=1`;
+- the benchmark's `--headed` / `--motion` / `--ab` / `--trace` flags;
+- differential fixtures (`apps/client/src/courier/differential.test.ts`).
+
+**Next**
+1. Verify and commit Stage 1.
+2. Restart Claude Code so the REA tools load: resume with `claude --continue`, then the owner types `/reverse-engineer-anything`.
+3. Book visible-window runs with the owner: mains power, fullscreen on the 144 Hz panel, hands off for about 6–10 minutes per A/B.
+4. Measure the stutter, and hold the study session (Messenger, KODE, one Coastal World archive attempt).
+5. Then Stage 2: remove only the hitches the measurement pins down.
+
+**Standing issue:** the courier is built from Messenger's decoded models and textures (`apps/client/src/courier/assets/avatar/README.md`). This pass does not edit those files. The owner has been told an original figure is needed before anything is published.
+
 ## More islands (2026-11-17, branch feat/islands)
 
 Goal: let the game set more copies of the island on the sea, with checks that rendering stays fast and smooth (no lag, no stalls while they load) as islands are added.

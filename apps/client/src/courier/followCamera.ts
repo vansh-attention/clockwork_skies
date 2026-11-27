@@ -20,6 +20,8 @@ import { WALK } from "./walker";
  */
 
 export type FollowSubject = { x: number; y: number; z: number; heading: number; vx: number; vz: number };
+/** The view as the debug motion probe records it (see FollowCamera.probeInto). */
+export type FollowProbe = { yaw: number; pitch: number; distance: number };
 
 export const FOLLOW = {
   /**
@@ -143,6 +145,17 @@ export class FollowCamera {
   constructor(private readonly camera: THREE.PerspectiveCamera) {}
 
   get swooping(): boolean { return this.swoop !== null; }
+
+  /**
+   * The view as placed, for the debug motion probe: its yaw, its pitch with any rise over something low, and the
+   * camera's actual distance once a collision has pulled it in. Allocates nothing.
+   */
+  probeInto(out: FollowProbe): FollowProbe {
+    out.yaw = this.yaw;
+    out.pitch = this.pitch + this.rise;
+    out.distance = this.radius;
+    return out;
+  }
 
   /** The occluders of the island the courier is on, in that island's coordinates (world = local + origin). */
   setWorld(world: CameraWorld | null, origin: Readonly<Vec3>): void {

@@ -27,7 +27,7 @@ import { WALK, createWalker, stepWalker, type Walker } from "./walker";
 import { createGait, createPose, gaitPose, resetGait, updateGait } from "./gait";
 import { createHomeCameraWorld, type CameraWorld } from "./cameraWorld";
 import { createDust, type Dust } from "./dust";
-import { FOLLOW, FollowCamera, attachFollowInput, type FollowSubject } from "./followCamera";
+import { FOLLOW, FollowCamera, attachFollowInput, type FollowProbe, type FollowSubject } from "./followCamera";
 import { createHillTownWalkWorld, type WalkWorld } from "./walkWorld";
 
 /**
@@ -49,6 +49,16 @@ export type WalkKeys = {
 /** x/y are percentages of the canvas; `bearing` is degrees with 0 = up, for an edge arrow. */
 /** Diagnostics (see CourierController.motion): simulated speed and the drawn gait. */
 export type CourierMotion = { speed: number; phase: number; move: number; walk: number; jog: number; run: number };
+/**
+ * Her frame as the debug motion probe records it (see CourierController.probeInto): where she is drawn and which way
+ * she faces, her walking speed, whether she stands on the ground (1 or 0), the fixed steps the last update ran and how
+ * far it then stood between two, whether the keys ask her to move (1 or 0), and the walking camera's yaw, pitch and
+ * actual distance (NaN while flying, when it is not the view).
+ */
+export type CourierProbe = {
+  x: number; y: number; z: number; heading: number; speed: number; grounded: number; steps: number; alpha: number; intent: number;
+  camYaw: number; camPitch: number; camDist: number;
+};
 export type MarkerState = { visible: boolean; x: number; y: number; offscreen: boolean; bearing: number; distance: number };
 export type Feedback = { text: string; tone: "good" | "warn" | "info" };
 /** The flight readout; null while walking. */
@@ -322,8 +332,10 @@ class DomWalkKeys implements WalkKeys {
     return value;
   }
 
+  // A plain loop: this is read every fixed step (and by the debug probe every frame), so it makes no closure.
   private axis(codes: readonly string[]): number {
-    return codes.some((code) => this.down.has(code)) ? 1 : 0;
+    for (let i = 0; i < codes.length; i += 1) if (this.down.has(codes[i]!)) return 1;
+    return 0;
   }
 
   private release = (): void => {
@@ -455,6 +467,11 @@ export class CourierController {
   private readonly previous: Vec3 = { x: 0, y: 0, z: 0 };
   /** How far (0..1) the frame is between the last two fixed steps; drawn states blend previous to current by it. */
   private alpha = 0;
+  /** Fixed steps the last update ran (for the debug motion probe). */
+  private stepsRun = 0;
+  /** The fixed clock's tick, made once rather than as a new closure every frame, counting the steps it runs. */
+  private readonly tick = (dt: number): void => { this.stepsRun += 1; this.fixedStep(dt); };
+  private readonly followProbe: FollowProbe = { yaw: 0, pitch: 0, distance: 0 };
   /** The walker (island-local) and flight pose as they were before the latest fixed step. */
   private readonly prevWalk = { x: 0, y: 0, z: 0, heading: 0 };
   private readonly prevFlight: Pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, bank: 0 };
@@ -625,7 +642,8 @@ export class CourierController {
       this.cameraYaw = Math.atan2(this.scratch.x, -this.scratch.z);
     }
 
-    this.alpha = this.clock.step(frameDt, (dt) => this.fixedStep(dt));
+    this.stepsRun = 0;
+    this.alpha = this.clock.step(frameDt, this.tick);
 
     const animationDt = Number.isFinite(frameDt) ? Math.min(Math.max(frameDt, 0), this.options.freeRoam ? 0.2 : MAX_ANIMATION_DT) : 0;
     const nowMs = this.now();
@@ -648,6 +666,27 @@ export class CourierController {
     } else {
       this.dust.update(animationDt);
     }
+  }
+
+  /** Her frame as drawn, for the debug motion probe (see CourierProbe). Allocates nothing. */
+  probeInto(out: CourierProbe): CourierProbe {
+    const { shown, walker } = this;
+    out.x = shown.x;
+    out.y = shown.y;
+    out.z = shown.z;
+    out.heading = shown.heading;
+    out.speed = walker.speed;
+    out.grounded = walker.grounded ? 1 : 0;
+    out.steps = this.stepsRun;
+    out.alpha = this.alpha;
+    // The keys as the fixed step reads them: while suspended they count for nothing.
+    const keys = this.suspended ? null : this.options.keys ?? this.ownKeys;
+    out.intent = keys && (keys.forward !== 0 || keys.strafe !== 0) ? 1 : 0;
+    const view = this.currentMode === "walk" ? this.follow.probeInto(this.followProbe) : null;
+    out.camYaw = view ? view.yaw : NaN;
+    out.camPitch = view ? view.pitch : NaN;
+    out.camDist = view ? view.distance : NaN;
+    return out;
   }
 
   /** Where the action is, for the sun's shadow fit: the drawn courier, or the drawn plane while flying. */
