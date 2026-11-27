@@ -1,6 +1,8 @@
 import * as THREE from "three";
 import { mergeGeometries, mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
-import { createIllustratedMaterial, DEPTH_PREPASS_LAYER, supportsDepthPrepass, type IllustratedMaterialOptions } from "@clockwork/render";
+import {
+  createIllustratedMaterial, DEPTH_PREPASS_LAYER, isDepthPrepassMaterial, supportsDepthPrepass, type IllustratedMaterialOptions,
+} from "@clockwork/render";
 import { polarToXZ } from "./layout";
 
 /**
@@ -193,18 +195,85 @@ function mergeIndexed(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
   return merged;
 }
 
-/** Which chunk a part belongs to: the ground cell under the middle of its bounds, or the wide chunk. */
+/**
+ * Parts smaller than this (half the diagonal of their bounds, in town units: a window frame, a railing, a sill, a
+ * bin) are detail. A placement far enough away for the fog to have all but hidden it is drawn without them (see
+ * setDetailReach), keeping the walls, roofs, trees and landmarks its silhouette is made of.
+ */
+export const DETAIL_RADIUS = 2;
+/**
+ * Detail smaller still (glazing bars, sills, blinds, railings, posts, bins) is fine detail: a window keeps its frame and
+ * glass without it. Fine detail is also left out where it would be too small to see at all (setFineReach).
+ */
+export const FINE_RADIUS = 1.3;
+/** Fine detail is left out where it would span fewer pixels than this. */
+export const FINE_PIXELS = 6;
+
+/** Where fine detail spans FINE_PIXELS, for a camera of vertical field `fovDegrees` drawing `heightPx` pixels high. */
+export function fineReachFor(fovDegrees: number, heightPx: number): number {
+  const focal = (heightPx / 2) / Math.tan(THREE.MathUtils.degToRad(fovDegrees) / 2);
+  return Number.isFinite(focal) && focal > 0 ? (2 * FINE_RADIUS * focal) / FINE_PIXELS : Infinity;
+}
+
+/** Each chunk holds parts of one size: 0 the island's massing, 1 detail, 2 fine detail. */
+const SIZE_SUFFIX = ["", ":detail", ":fine"] as const;
+
+/** Which chunk a part belongs to: the ground cell under the middle of its bounds (or the wide chunk), by size class. */
 function chunkOf(part: THREE.BufferGeometry): string {
   part.computeBoundingBox();
   const { min, max } = part.boundingBox!;
-  if (max.x - min.x > CHUNK_SIZE || max.z - min.z > CHUNK_SIZE) return WIDE_CHUNK;
-  return `${Math.floor((min.x + max.x) / 2 / CHUNK_SIZE)},${Math.floor((min.z + max.z) / 2 / CHUNK_SIZE)}`;
+  const radius = min.distanceTo(max) / 2;
+  const size = SIZE_SUFFIX[radius < FINE_RADIUS ? 2 : radius < DETAIL_RADIUS ? 1 : 0];
+  if (max.x - min.x > CHUNK_SIZE || max.z - min.z > CHUNK_SIZE) return WIDE_CHUNK + size;
+  return `${Math.floor((min.x + max.x) / 2 / CHUNK_SIZE)},${Math.floor((min.z + max.z) / 2 / CHUNK_SIZE)}${size}`;
+}
+
+/** The size class (0 to 2, see SIZE_SUFFIX) of a chunk by its key. */
+const sizeOf = (chunk: string) => (chunk.endsWith(SIZE_SUFFIX[2]) ? 2 : chunk.endsWith(SIZE_SUFFIX[1]) ? 1 : 0);
+
+/** A chunk key's ground cell (x, z); the wide chunk comes after every cell. */
+function cellOf(chunk: string): [number, number] {
+  const base = chunk.replace(/:.*$/, "");
+  if (base === WIDE_CHUNK) return [Infinity, Infinity];
+  const [x = 0, z = 0] = base.split(",").map(Number);
+  return [x, z];
+}
+
+/** Chunk keys in the order they are packed: by size class, then row by row across the ground (z, then x). */
+function compareChunks(a: string, b: string): number {
+  const size = sizeOf(a) - sizeOf(b);
+  if (size !== 0) return size;
+  const [ax, az] = cellOf(a);
+  const [bx, bz] = cellOf(b);
+  if (az !== bz) return az < bz ? -1 : 1;
+  if (ax !== bx) return ax < bx ? -1 : 1;
+  return 0;
+}
+
+let detailReach = Infinity;
+let fineReach = Infinity;
+/**
+ * How far from the camera an island keeps its detail parts (see DETAIL_RADIUS); farther away it is drawn without
+ * them. The scene sets it from its fog: where the fog has hidden all but a few percent of a surface, parts that small
+ * cannot be made out. Infinity (or anything not positive) keeps every part at any distance.
+ */
+export function setDetailReach(distance: number): void {
+  detailReach = Number.isFinite(distance) && distance > 0 ? distance : Infinity;
+}
+/**
+ * How far from the camera an island keeps its fine detail (see FINE_RADIUS), however clear the air: the scene sets it
+ * from the camera's lens and the picture's height, to where those parts would be only a few pixels across. Never
+ * nearer than the detail reach takes them anyway.
+ */
+export function setFineReach(distance: number): void {
+  fineReach = Number.isFinite(distance) && distance > 0 ? distance : Infinity;
 }
 
 /**
- * Collects static geometry per material and merges it into one mesh each. A material spread over several chunks
- * becomes a batched mesh: still one object and one (multi-)draw call, but each chunk is culled on its own, against
- * the camera and against the sun's shadow square.
+ * Collects static geometry per material and merges it into one batched mesh each: one object and one (multi-)draw
+ * call, cut into chunks that are culled one by one against the camera and against the sun's shadow square. The same
+ * chunks can be placed again elsewhere (placeBatch): a copy of the island costs no new geometry, no new draw call
+ * and no new shader, only a few more culling tests.
  */
 export class Batch<Extra extends string = never> {
   private readonly parts = new Map<MaterialKey<Extra>, THREE.BufferGeometry[]>();
@@ -217,8 +286,8 @@ export class Batch<Extra extends string = never> {
     list.push(part);
   }
 
-  build(palette: MaterialSource<Extra>, parent: THREE.Object3D): THREE.Mesh[] {
-    const meshes: THREE.Mesh[] = [];
+  build(palette: MaterialSource<Extra>, parent: THREE.Object3D): THREE.BatchedMesh[] {
+    const meshes: THREE.BatchedMesh[] = [];
     for (const [key, list] of this.parts) {
       const chunks = new Map<string, THREE.BufferGeometry[]>();
       for (const part of list) {
@@ -228,7 +297,11 @@ export class Batch<Extra extends string = never> {
         else chunks.set(chunk, [part]);
       }
       const material = palette.get(key);
-      const mesh = chunks.size === 1 ? new THREE.Mesh(mergeIndexed(list), material) : batched([...chunks.values()].map(mergeIndexed), material);
+      // Chunks go in by size (massing, then detail, then fine detail) and, within a size, row by row across the
+      // ground. Chunks drawn together then mostly lie side by side in the index buffer, and the culler draws each such
+      // run with a single call (see ChunkCuller.cull).
+      const ordered = [...chunks.entries()].sort(([a], [b]) => compareChunks(a, b));
+      const mesh = batched(ordered.map(([chunk, parts]) => ({ geometry: mergeIndexed(parts), size: sizeOf(chunk) })), material);
       mesh.name = key;
       // Static scenery is drawn depth-first where the scene's composer has its depth prepass on (see CityScene).
       if (supportsDepthPrepass(material)) mesh.layers.enable(DEPTH_PREPASS_LAYER);
@@ -240,89 +313,222 @@ export class Batch<Extra extends string = never> {
   }
 }
 
-/** One batched mesh holding every chunk; the chunk geometries are copied in and released. */
-function batched(chunks: THREE.BufferGeometry[], material: THREE.Material): THREE.BatchedMesh {
+/** One batched mesh holding every chunk, each placed once where it was built; the chunk geometries are released. */
+function batched(chunks: { geometry: THREE.BufferGeometry; size: number }[], material: THREE.Material): THREE.BatchedMesh {
   let vertices = 0;
   let indices = 0;
-  for (const chunk of chunks) {
-    vertices += chunk.getAttribute("position").count;
-    indices += chunk.index!.count;
+  for (const { geometry } of chunks) {
+    vertices += geometry.getAttribute("position").count;
+    indices += geometry.index!.count;
   }
   const mesh = new THREE.BatchedMesh(chunks.length, vertices, indices, material);
   // No nearest-first sorting: the depth prepass already keeps hidden chunks from being painted, and sorting every
   // chunk of every material three times a frame (prepass, painted pass, shadows) costs more script time than it saves.
   mesh.sortObjects = false;
   const ids: number[] = [];
-  for (const chunk of chunks) {
-    const id = mesh.addGeometry(chunk);
-    mesh.addInstance(id);
-    ids.push(id);
-    chunk.dispose();
+  for (const { geometry } of chunks) {
+    ids.push(mesh.addGeometry(geometry));
+    geometry.dispose();
   }
-  cullChunksLightly(mesh, ids);
+  const culler = new ChunkCuller(mesh, ids, chunks.map((chunk) => chunk.size));
+  cullers.set(mesh, culler);
+  culler.place(IDENTITY);
+  const threes = mesh.onBeforeRender;
+  mesh.onBeforeRender = function onBeforeRender(renderer, scene, camera, geometry, drawn, group) {
+    // Wireframes double the draw ranges; three's own pass knows how.
+    if ((drawn as THREE.Material & { wireframe?: boolean }).wireframe) threes.call(mesh, renderer, scene, camera, geometry, drawn, group);
+    else culler.cull(camera, isDepthPrepassMaterial(drawn));
+  };
   return mesh;
 }
 
-/** The draw lists three's renderer reads from a batched mesh (three 0.186): which index ranges to draw, and how many. */
-type DrawLists = { _multiDrawStarts: Int32Array; _multiDrawCounts: Int32Array; _multiDrawCount: number };
+const IDENTITY = new THREE.Matrix4();
+const cullers = new WeakMap<THREE.BatchedMesh, ChunkCuller>();
+
+/**
+ * Place every chunk of a batch once more, moved by `matrix` (the same island again, elsewhere in the sea). Returns the
+ * placement's number: 0 is where the chunks were built, 1 the first copy, and so on. A batch not made by Batch is
+ * refused.
+ */
+export function placeBatch(mesh: THREE.BatchedMesh, matrix: THREE.Matrix4): number {
+  const culler = cullers.get(mesh);
+  if (!culler) throw new Error(`"${mesh.name}" was not built by Batch and cannot be placed again`);
+  return culler.place(matrix);
+}
+
+/** Show or hide one placement of a batch (it is skipped before any of its chunks are tested). */
+export function setPlacementVisible(mesh: THREE.BatchedMesh, placement: number, visible: boolean): void {
+  cullers.get(mesh)?.setVisible(placement, visible);
+}
+
+/** How many placements a batch has, and how many chunks each holds. */
+export function batchPlacements(mesh: THREE.BatchedMesh): { placements: number; chunks: number } {
+  const culler = cullers.get(mesh);
+  return { placements: culler?.placements ?? 1, chunks: culler?.chunks ?? 0 };
+}
+
+/** The draw lists and look-up texture three's renderer reads from a batched mesh (three 0.186). */
+type DrawLists = { _multiDrawStarts: Int32Array; _multiDrawCounts: Int32Array; _multiDrawCount: number; _indirectTexture: THREE.DataTexture };
 const cullFrustum = new THREE.Frustum();
 const cullMatrix = new THREE.Matrix4();
 const cullSphere = new THREE.Sphere();
+const cullEye = new THREE.Vector3();
 
 /**
- * Culls a batched mesh's chunks with a plain loop over spheres worked out once, in place of three's own per-frame
- * pass. three's is written for instances that move: for every chunk, every pass (prepass, painted pass, shadows) it
- * reads the instance's matrix back, transforms its bounds and rewrites a look-up texture, which for a town's worth of
- * chunks standing still cost a couple of milliseconds of script a frame. The chunks drawn are the same ones.
- * If a later three keeps its draw lists elsewhere, this leaves three's own culling in charge.
+ * The depth prepass pays where many surfaces stand behind one another on screen, which is near the camera. A placement
+ * (a whole island) whose nearest point is farther than this is left out of it: far away an island is small on screen,
+ * so painting its few hidden pixels costs less than drawing all its geometry one more time. The painted pass still
+ * tests against the depth the nearer islands laid down, so a far island hidden behind a near one is never painted.
  */
-function cullChunksLightly(mesh: THREE.BatchedMesh, ids: readonly number[]): void {
-  const probe = mesh as unknown as Partial<DrawLists>;
-  const index = mesh.geometry.index;
-  if (!index || !(probe._multiDrawStarts instanceof Int32Array) || !(probe._multiDrawCounts instanceof Int32Array) || typeof probe._multiDrawCount !== "number") return;
-  const count = ids.length;
-  const starts = new Int32Array(count);
-  const counts = new Int32Array(count);
-  const spheres = new Float32Array(count * 4);
-  ids.forEach((id, i) => {
-    const range = mesh.getGeometryRangeAt(id);
-    if (!range) throw new Error("A batched chunk has no draw range");
-    // Indexed multi-draws start at a byte offset into the index buffer.
-    starts[i] = range.start * index.array.BYTES_PER_ELEMENT;
-    counts[i] = range.count;
-    mesh.getBoundingSphereAt(id, cullSphere);
-    spheres.set([cullSphere.center.x, cullSphere.center.y, cullSphere.center.z, cullSphere.radius], i * 4);
-  });
-  const threes = mesh.onBeforeRender;
-  let primed = false;
-  mesh.onBeforeRender = function onBeforeRender(renderer, scene, camera, geometry, material, group) {
-    // The first pass is three's own: it readies the batch's look-up texture, which three's shadow shader reads (every
-    // chunk sits where it was built, so what the texture holds afterwards never matters, only that it exists).
-    // Wireframes double the draw ranges; three's own pass knows how.
-    if (!primed || (material as THREE.Material & { wireframe?: boolean }).wireframe) {
-      primed = true;
-      threes.call(mesh, renderer, scene, camera, geometry, material, group);
-      return;
+export const PREPASS_REACH = 450;
+
+/** Whether `sphere` lies wholly inside the planes (on the inner side of each by at least its radius). */
+function sphereInside(planes: readonly THREE.Plane[], sphere: THREE.Sphere): boolean {
+  for (const plane of planes) if (plane.distanceToPoint(sphere.center) < sphere.radius) return false;
+  return true;
+}
+
+function grow<T extends Int32Array | Float32Array>(array: T, size: number): T {
+  if (array.length >= size) return array;
+  const next = new (array.constructor as new (length: number) => T)(Math.max(size, array.length * 2));
+  next.set(array);
+  return next;
+}
+
+/**
+ * Culls a batched mesh's chunks with a plain loop over spheres worked out when each is placed, in place of three's
+ * own per-frame pass. three's is written for instances that move: for every chunk, every pass (prepass, painted pass,
+ * shadows) it reads the instance's matrix back and transforms its bounds, which for a town's worth of chunks standing
+ * still cost a couple of milliseconds of script a frame. Chunks are grouped by placement with a sphere round each, so
+ * a copy of the island out of view costs a single test. It writes the draw lists, and the look-up texture that tells
+ * the shaders which placement each draw belongs to, as three writes them.
+ */
+class ChunkCuller {
+  readonly chunks: number;
+  /** Bytes an index takes: draws start at a byte offset into the index buffer. */
+  private readonly bytes: number;
+  private readonly geometryIds: Int32Array;
+  private readonly starts: Int32Array;
+  private readonly counts: Int32Array;
+  private readonly spheres: THREE.Sphere[];
+  /** Each chunk's size class: 0 massing (always drawn), 1 detail and 2 fine detail, which far placements leave out. */
+  private readonly size: Uint8Array;
+  /** Per placed chunk, placement after placement: its instance id, which chunk it is, and its sphere (x, y, z, r). */
+  private instanceIds = new Int32Array(0);
+  private instanceChunks = new Int32Array(0);
+  private instanceSpheres = new Float32Array(0);
+  private readonly groups: { sphere: THREE.Sphere; visible: boolean }[] = [];
+
+  constructor(private readonly mesh: THREE.BatchedMesh, ids: readonly number[], sizes: readonly number[]) {
+    const bytes = mesh.geometry.index!.array.BYTES_PER_ELEMENT;
+    this.bytes = bytes;
+    this.chunks = ids.length;
+    this.size = Uint8Array.from(sizes);
+    this.geometryIds = Int32Array.from(ids);
+    this.starts = new Int32Array(ids.length);
+    this.counts = new Int32Array(ids.length);
+    this.spheres = ids.map((id, i) => {
+      const range = mesh.getGeometryRangeAt(id);
+      if (!range) throw new Error("A batched chunk has no draw range");
+      // Indexed multi-draws start at a byte offset into the index buffer.
+      this.starts[i] = range.start * bytes;
+      this.counts[i] = range.count;
+      return mesh.getBoundingSphereAt(id, new THREE.Sphere())!;
+    });
+  }
+
+  get placements(): number { return this.groups.length; }
+
+  place(matrix: THREE.Matrix4): number {
+    const { mesh, chunks } = this;
+    const group = this.groups.length;
+    const total = (group + 1) * chunks;
+    if (mesh.maxInstanceCount < total) mesh.setInstanceCount(Math.max(total, mesh.maxInstanceCount * 2));
+    this.instanceIds = grow(this.instanceIds, total);
+    this.instanceChunks = grow(this.instanceChunks, total);
+    this.instanceSpheres = grow(this.instanceSpheres, total * 4);
+    const sphere = new THREE.Sphere().makeEmpty();
+    for (let i = 0; i < chunks; i += 1) {
+      const at = group * chunks + i;
+      const id = mesh.addInstance(this.geometryIds[i]!);
+      mesh.setMatrixAt(id, matrix);
+      cullSphere.copy(this.spheres[i]!).applyMatrix4(matrix);
+      sphere.union(cullSphere);
+      this.instanceIds[at] = id;
+      this.instanceChunks[at] = i;
+      this.instanceSpheres.set([cullSphere.center.x, cullSphere.center.y, cullSphere.center.z, cullSphere.radius], at * 4);
     }
-    const lists = mesh as unknown as DrawLists;
-    cullMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(mesh.matrixWorld);
+    this.groups.push({ sphere, visible: true });
+    // three culls the whole object first, by its sphere: it now takes in every placement.
+    const whole = new THREE.Sphere().makeEmpty();
+    for (const each of this.groups) whole.union(each.sphere);
+    mesh.boundingSphere = whole;
+    mesh.boundingBox = null;
+    return group;
+  }
+
+  setVisible(placement: number, visible: boolean): void {
+    const group = this.groups[placement];
+    if (group) group.visible = visible;
+  }
+
+  /** Fill the draw lists for `camera`; `prepass`: this pass only lays down depth (see PREPASS_REACH). */
+  cull(camera: THREE.Camera, prepass = false): void {
+    const lists = this.mesh as unknown as DrawLists;
+    // Far placements lose their detail in the views the fog is drawn in (a shadow map's camera stands far up-sun).
+    const lod = Math.min(detailReach, fineReach) !== Infinity && (camera as THREE.PerspectiveCamera).isPerspectiveCamera === true;
+    if (prepass || lod) cullEye.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(cullMatrix.copy(this.mesh.matrixWorld).invert());
+    cullMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(this.mesh.matrixWorld);
     cullFrustum.setFromProjectionMatrix(cullMatrix, camera.coordinateSystem, (camera as THREE.Camera & { reversedDepth?: boolean }).reversedDepth ?? false);
     const planes = cullFrustum.planes;
+    const { instanceIds, instanceChunks, instanceSpheres, starts, counts, chunks, size, bytes } = this;
+    const drawStarts = lists._multiDrawStarts;
+    const drawCounts = lists._multiDrawCounts;
+    const indirect = lists._indirectTexture.image.data as unknown as Uint32Array;
     let drawn = 0;
-    for (let i = 0; i < count; i += 1) {
-      const x = spheres[i * 4]!, y = spheres[i * 4 + 1]!, z = spheres[i * 4 + 2]!, outside = -spheres[i * 4 + 3]!;
-      let visible = true;
-      for (let p = 0; p < 6; p += 1) {
-        const plane = planes[p]!;
-        if (plane.normal.x * x + plane.normal.y * y + plane.normal.z * z + plane.constant < outside) { visible = false; break; }
+    for (let g = 0; g < this.groups.length; g += 1) {
+      const group = this.groups[g]!;
+      if (!group.visible || !cullFrustum.intersectsSphere(group.sphere)) continue;
+      const distance = prepass || lod ? group.sphere.distanceToPoint(cullEye) : 0;
+      if (prepass && distance > PREPASS_REACH) continue;
+      // The smallest size class this placement still draws (above it, chunks are left out): 3 keeps everything.
+      const keep = !lod ? 3 : distance > detailReach ? 1 : distance > fineReach ? 2 : 3;
+      // A placement wholly in view needs no test chunk by chunk.
+      const whole = sphereInside(planes, group.sphere);
+      // Where the last draw's indices end (bytes). A chunk starting there widens that draw rather than adding one:
+      // chunks are packed in the order visited here, and all of a placement's chunks share its matrix. Each draw is a
+      // separate call for the graphics driver on some systems (Direct3D 11 has no multi-draw), and thousands of them
+      // a frame hold the picture up though the card itself is idle. A run never crosses into the next placement.
+      let runEnd = -1;
+      for (let at = g * chunks, end = at + chunks; at < end; at += 1) {
+        const chunk = instanceChunks[at]!;
+        if (size[chunk]! >= keep) continue;
+        if (!whole) {
+          const x = instanceSpheres[at * 4]!, y = instanceSpheres[at * 4 + 1]!, z = instanceSpheres[at * 4 + 2]!;
+          const outside = -instanceSpheres[at * 4 + 3]!;
+          let visible = true;
+          for (let p = 0; p < 6; p += 1) {
+            const plane = planes[p]!;
+            if (plane.normal.x * x + plane.normal.y * y + plane.normal.z * z + plane.constant < outside) { visible = false; break; }
+          }
+          if (!visible) continue;
+        }
+        const start = starts[chunk]!;
+        if (start === runEnd) {
+          drawCounts[drawn - 1] = drawCounts[drawn - 1]! + counts[chunk]!;
+        } else {
+          drawStarts[drawn] = start;
+          drawCounts[drawn] = counts[chunk]!;
+          indirect[drawn] = instanceIds[at]!;
+          drawn += 1;
+        }
+        runEnd = start + counts[chunk]! * bytes;
       }
-      if (!visible) continue;
-      lists._multiDrawStarts[drawn] = starts[i]!;
-      lists._multiDrawCounts[drawn] = counts[i]!;
-      drawn += 1;
     }
     lists._multiDrawCount = drawn;
-  };
+    // Which placement each draw belongs to, for the shaders: uploaded before the draw, as three's own pass does.
+    lists._indirectTexture.needsUpdate = true;
+  }
 }
 
 /** Batched meshes already released: three's own dispose throws when called a second time. */

@@ -29,6 +29,10 @@ export type BuiltCity = {
   focusPoints: THREE.Vector3[];
   /** The palette every city material came from, so later scenes can share its surface ids. */
   palette: Palette;
+  /** The island's own static scenery, everything but the sea: the batches a copy of the island is placed in. */
+  islandBatches: THREE.BatchedMesh[];
+  /** The open sea all round (one sea for every island), or null where there is none. */
+  sea: THREE.BatchedMesh | null;
 };
 
 /** The escape wheel: thirty hooked teeth, one released per second. */
@@ -680,6 +684,8 @@ export function buildCity(layout: CityLayout = createCityLayout()): BuiltCity {
   }
 
   const statics = batch.build(palette, group);
+  const sea = statics.find((mesh) => mesh.name === "sea") ?? null;
+  if (sea) sea.userData.world = true;
   group.add(buildLondonSigns(layout));
   const hands = new THREE.Mesh(handsGeometry(faces, 0, 0), palette.get("ink"));
   hands.name = "clock hands";
@@ -693,6 +699,8 @@ export function buildCity(layout: CityLayout = createCityLayout()): BuiltCity {
     spinners,
     anchor,
     palette,
+    islandBatches: statics.filter((mesh) => mesh !== sea),
+    sea,
     focusPoints: layout.landmarks.map((landmark) => new THREE.Vector3(landmark.x, landmark.y, landmark.z)),
   };
 }

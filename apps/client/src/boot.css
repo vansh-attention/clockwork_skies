@@ -1,0 +1,83 @@
+/*
+ * Loaded from index.html, ahead of the app: the loading page, and the title lockup it shares with the title screen.
+ * The loading page is the title drawn in ink on paper. Its wordmark and its sketched island sit exactly where the
+ * title's wordmark and the painted island will be (--shore is the painted shore's width, --boot-tilt the angle it is
+ * seen at, --boot-turn the time it takes to turn once), so the iris at the end opens one onto the other.
+ */
+@property --boot-iris{syntax:'<length>';inherits:false;initial-value:0px}
+:root{--boot-paper:#f4eeda;--boot-ink:#283b3b;--boot-copper:#b54332;--island-x:50%;--ground-y:71.4%;--island-y:calc(var(--ground-y) - 3.5vh);--shore:108.2vh;--boot-tilt:66deg;--boot-turn:171s}
+
+/* The wordmark and whatever stands under it, centred at the top of the screen. */
+.lockup{position:absolute;left:0;right:0;top:clamp(40px,8.5vh,92px);display:flex;flex-direction:column;align-items:center;padding:0 24px;text-align:center;color:var(--boot-ink);font-family:'Trebuchet MS','Gill Sans',sans-serif}
+.lockup-title{margin:0;font-family:Georgia,'Palatino Linotype',serif;font-size:clamp(56px,min(15vw,11.4vh),112px);font-weight:400;line-height:.82;text-shadow:1px 2px 0 #f9f1dba8}
+/* Tracking adds its space after the last letter too; the margins put each line back on the centre. */
+.lockup-title>span{display:block;margin:0 -.28em .32em 0;font-family:'Trebuchet MS','Gill Sans',sans-serif;font-size:.3em;font-weight:700;line-height:1;letter-spacing:.28em}
+.lockup-title>em{display:block;margin-right:.07em;font-size:1em;font-style:normal;letter-spacing:-.07em;color:var(--boot-copper)}
+
+.boot{position:fixed;inset:0;z-index:20;overflow:hidden;background:var(--boot-paper);color:var(--boot-ink);
+  -webkit-mask-image:radial-gradient(circle at var(--island-x) var(--island-y),transparent calc(var(--boot-iris) - 1.5px),#000 var(--boot-iris));
+  mask-image:radial-gradient(circle at var(--island-x) var(--island-y),transparent calc(var(--boot-iris) - 1.5px),#000 var(--boot-iris))}
+.boot-status{display:flex;flex-direction:column;align-items:center;gap:14px;margin:clamp(22px,3.4vh,34px) 0 0;font-size:11px;font-weight:700;letter-spacing:.18em;text-transform:uppercase;color:#4a5f58}
+.boot-status>span{margin-right:-.18em}
+.boot-line{display:block;width:132px;height:1px;overflow:hidden;background:#283b3b33}
+.boot-line>i{display:block;width:44px;height:100%;background:var(--boot-copper);will-change:transform;animation:boot-travel 1.5s cubic-bezier(.45,0,.55,1) infinite alternate}
+
+/*
+ * The island in ink: a round ground laid back at the painted island's angle and turning at its pace, with every
+ * house a small card standing on it that turns the other way to keep facing us. All of it moves by transform and
+ * opacity alone, which the browser animates off the page's own thread: building the town keeps that thread busy for
+ * seconds, and anything drawn stroke by stroke would stop dead for as long.
+ */
+.boot-shore{position:absolute;left:var(--island-x);top:var(--ground-y);width:var(--shore);height:calc(var(--shore) * .407);translate:-50% -50%;border:2px solid var(--boot-ink);border-radius:50%;animation:boot-appear .9s ease-out both}
+.boot-island{position:absolute;left:var(--island-x);top:var(--ground-y);width:var(--shore);height:var(--shore);margin:calc(var(--shore) / -2) 0 0 calc(var(--shore) / -2);transform:rotateX(var(--boot-tilt));transform-style:preserve-3d}
+.boot-disc{position:absolute;inset:0;transform-style:preserve-3d;will-change:transform;animation:boot-turn var(--boot-turn) linear infinite}
+.boot-ground{position:absolute;inset:0;width:100%;height:100%;overflow:visible;fill:none;stroke:var(--boot-ink);stroke:#6aa5a1;stroke-width:.8;stroke-linecap:round;animation:boot-appear .9s ease-out both}
+/* A house: a point on the ground, turned back to face us, with its drawing standing on that point. */
+.boot-h{position:absolute;width:0;height:0;transform:rotateX(calc(var(--boot-tilt) * -1));transform-style:preserve-3d;will-change:transform;animation:boot-face var(--boot-turn) linear infinite}
+/* The card the drawing is on. It is a plain box and not the drawing itself because only a box's rise keeps running
+   off the page's thread. */
+.boot-h b{position:absolute;left:calc(var(--shore) * -.02);bottom:0;width:calc(var(--shore) * .04);transform-origin:50% 100%;will-change:transform,opacity;animation:boot-rise-0 1.9s cubic-bezier(.16,1,.3,1) both}
+.boot-h svg{display:block;width:100%;overflow:visible;fill:var(--boot-paper);stroke:var(--boot-ink);stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+/* The houses rise in turn. Each waits inside its own keyframes, not on a delay: a delayed animation only starts when
+   the page gets round to it, and by then the page is busy, so the house would never appear. */
+.r1 b{animation-name:boot-rise-1}.r2 b{animation-name:boot-rise-2}.r3 b{animation-name:boot-rise-3}.r4 b{animation-name:boot-rise-4}.r5 b{animation-name:boot-rise-5}.r6 b{animation-name:boot-rise-6}.r7 b{animation-name:boot-rise-7}
+
+.boot-defs{position:absolute}
+
+.boot.is-leaving{pointer-events:none;animation:boot-open 1s cubic-bezier(.6,0,.3,1) forwards}
+
+@keyframes boot-turn{to{transform:rotateZ(-360deg)}}
+@keyframes boot-face{from{transform:rotateZ(0deg) rotateX(calc(var(--boot-tilt) * -1))}to{transform:rotateZ(360deg) rotateX(calc(var(--boot-tilt) * -1))}}
+@keyframes boot-rise-0{0%{opacity:0;transform:translateY(18%) scale(.82)}37%,100%{opacity:1;transform:none}}
+@keyframes boot-rise-1{0%,9%{opacity:0;transform:translateY(18%) scale(.82)}46%,100%{opacity:1;transform:none}}
+@keyframes boot-rise-2{0%,18%{opacity:0;transform:translateY(18%) scale(.82)}55%,100%{opacity:1;transform:none}}
+@keyframes boot-rise-3{0%,27%{opacity:0;transform:translateY(18%) scale(.82)}64%,100%{opacity:1;transform:none}}
+@keyframes boot-rise-4{0%,36%{opacity:0;transform:translateY(18%) scale(.82)}73%,100%{opacity:1;transform:none}}
+@keyframes boot-rise-5{0%,45%{opacity:0;transform:translateY(18%) scale(.82)}82%,100%{opacity:1;transform:none}}
+@keyframes boot-rise-6{0%,54%{opacity:0;transform:translateY(18%) scale(.82)}91%,100%{opacity:1;transform:none}}
+@keyframes boot-rise-7{0%,63%{opacity:0;transform:translateY(18%) scale(.82)}100%,100%{opacity:1;transform:none}}
+@keyframes boot-appear{from{opacity:0}}
+@keyframes boot-travel{from{transform:translateX(0)}to{transform:translateX(88px)}}
+/* Out to the far corners from the island: 90vmax always reaches, hypot() is the exact distance where it is understood. */
+@keyframes boot-open{to{--boot-iris:90vmax;--boot-iris:hypot(52vw,74vh)}}
+
+/* On an upright screen the title camera stands half as far back again (CityScene reach), and drops the town further. */
+@media(orientation:portrait){
+  :root{--shore:72.1vh}
+}
+@media(max-width:700px){
+  :root{--ground-y:72.3%}
+}
+/* Short screens: a phone on its side. The island scales with the height, so the lockup has to as well. */
+@media(max-height:480px){
+  .lockup{top:14px}
+  .lockup-title{font-size:40px}
+  .boot-status{margin-top:14px;font-weight:400}
+}
+/* Still, and already drawn. */
+@media(prefers-reduced-motion:reduce){
+  .boot-line>i{animation:none}
+  .boot-line>i{width:100%;opacity:.55}
+  .boot-disc,.boot-h,.boot-h b,.boot-ground,.boot-shore{animation:none}
+  .boot.is-leaving{animation:none;opacity:0}
+}

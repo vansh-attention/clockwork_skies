@@ -7,10 +7,14 @@
  * milliseconds over look the same, and there is no telling how much room a rise would have. With the real time, each
  * change is sized to land inside the budget. Where the browser gives no GPU time, it falls back to the frame rate.
  *
+ * It lowers the resolution only for a reason the player can see: frames running late while the card is busy enough to
+ * be the cause (lowering the resolution does nothing for frames held up by the script), or the card nearly out of time
+ * altogether. A card working hard but still on time keeps the full picture.
+ *
  * It is deliberately slow to act. Every change rebuilds the drawing buffers (a stall of a few frames), and a card's
  * time wanders by a millisecond or two with heat and with what else the computer is doing. So it ignores loading,
- * waits for a slow spell to repeat before dropping, rests after every change, and leaves a wide gap between the time
- * that makes it drop and the time it will rise into.
+ * waits for a slow spell to repeat before dropping, rests after every change, and leaves a gap between the time that
+ * makes it drop and the time it will rise into.
  */
 export const RESOLUTION = {
   /**
@@ -21,12 +25,20 @@ export const RESOLUTION = {
   windowSeconds: 1.5,
   least: 6,
   /**
-   * GPU milliseconds a frame: sixty frames a second leaves 16.7 ms, of which the script wants its share. Above `over`
-   * the resolution drops, aiming at `aim`. It rises only when the rise would still cost no more than `settle`: pixels
-   * cost at most in proportion, so that is known before trying, and the two milliseconds between `settle` and `over`
-   * keep a card's ordinary wandering from tipping it back.
+   * GPU milliseconds a frame (sixty frames a second leaves 16.7 ms; the script runs alongside the card, not after it).
+   * The resolution drops when frames run late and the card takes more than `busy`, or whenever it takes more than
+   * `over`, aiming at `aim`. It rises only while frames are on time, and only when the rise would still cost no more
+   * than `settle`: pixels cost at most in proportion, so that is known before trying.
    */
-  gpu: { over: 13, settle: 11, aim: 10.5 },
+  gpu: { busy: 12.5, over: 16, settle: 11.5, aim: 11 },
+  /**
+   * A frame is late past this (ms): a sixty-a-second frame that missed its turn. Frames run late when `lateShare` of
+   * them are. One in twenty is three stutters a second, plain to see, and is where the 95th-percentile frame goes over
+   * budget; a card just past its budget misses a frame every so often rather than every frame, so waiting for more
+   * would leave it stuttering. A passing hitch or two in a window is not running late.
+   */
+  lateMs: 17.5,
+  lateShare: 0.05,
   /**
    * Without a GPU reading: frames a second below which the resolution drops, and above which it may rise. Below
    * `crawl` the picture is a slide show: the drop is doubled and made at once.
@@ -38,10 +50,10 @@ export const RESOLUTION = {
   grain: 0.05,
   /**
    * A drop waits for this many decisions in a row to ask for it: a passing hitch is not a reason to soften the
-   * picture. A card further over budget than `urgent` times is relieved at once.
+   * picture. A card past `over` by `urgent` times is relieved at once.
    */
   patience: 2,
-  urgent: 1.6,
+  urgent: 1.4,
   /**
    * Ignored after the start, after every reset and (the shorter `rest`) after every change, since loading, first
    * draws and freshly rebuilt buffers say nothing about steady load: this many frames, or seconds if that comes first.
@@ -72,6 +84,8 @@ const median = (values: number[]): number => {
 export class ResolutionGovernor {
   private gpu: number[] = [];
   private frames = 0;
+  /** Frames in this window that took longer than RESOLUTION.lateMs. */
+  private late = 0;
   private windowSeconds = 0;
   /** Frames and seconds still to be ignored (warming up, or resting after a change). */
   private idleFrames: number = RESOLUTION.warmup;
@@ -101,6 +115,7 @@ export class ResolutionGovernor {
   private idle(frames: number, seconds: number): void {
     this.gpu.length = 0;
     this.frames = 0;
+    this.late = 0;
     this.windowSeconds = 0;
     this.dropsAsked = 0;
     this.idleFrames = frames;
@@ -121,15 +136,18 @@ export class ResolutionGovernor {
     if (this.idleFrames > 0 && this.idleSeconds > 0) { this.idleFrames -= 1; this.idleSeconds -= dt; return null; }
     this.frames += 1;
     this.windowSeconds += dt;
+    if (dt * 1000 > RESOLUTION.lateMs) this.late += 1;
     if (measured) this.gpu.push(gpuMs);
     const counted = this.frames;
     if (counted < RESOLUTION.window && (this.windowSeconds < RESOLUTION.windowSeconds || counted < RESOLUTION.least)) return null;
     const gpuMs50 = this.gpu.length >= counted / 2 ? median(this.gpu) : null;
     // Frames over the seconds they took (not the mean of each frame's rate, which a few quick frames would flatter).
     const frameRate = counted / this.windowSeconds;
-    const next = this.settle(gpuMs50 !== null ? this.byGpu(gpuMs50) : this.byFrameRate(frameRate));
+    const late = this.late >= counted * RESOLUTION.lateShare;
+    const next = this.settle(gpuMs50 !== null ? this.byGpu(gpuMs50, late) : this.byFrameRate(frameRate));
     this.gpu.length = 0;
     this.frames = 0;
+    this.late = 0;
     this.windowSeconds = 0;
     if (next >= this.ratio) {
       this.dropsAsked = 0;
@@ -153,10 +171,10 @@ export class ResolutionGovernor {
   }
 
   /** Pixels cost time in proportion, so the ratio (one side of the picture) moves by the square root of the change wanted. */
-  private byGpu(ms: number): number {
-    const { over, settle, aim } = RESOLUTION.gpu;
-    if (ms > over) return this.ratio * Math.max(RESOLUTION.step.down, Math.sqrt(aim / ms));
-    if (this.secondsSinceDrop < RESOLUTION.riseAfterSeconds) return this.ratio;
+  private byGpu(ms: number, late: boolean): number {
+    const { busy, over, settle, aim } = RESOLUTION.gpu;
+    if (ms > over || (late && ms > busy)) return this.ratio * Math.max(RESOLUTION.step.down, Math.sqrt(aim / ms));
+    if (late || this.secondsSinceDrop < RESOLUTION.riseAfterSeconds) return this.ratio;
     return this.ratio * Math.max(1, Math.min(RESOLUTION.step.up, Math.sqrt(settle / ms)));
   }
 
@@ -173,8 +191,11 @@ export class ResolutionGovernor {
     if (wanted >= this.ceiling) return this.ceiling;
     const stepped = Math.floor(wanted / RESOLUTION.grain + 1e-6) * RESOLUTION.grain;
     // A drop always moves at least one step, or a card just over budget would never be relieved.
-    // And a rise never ends lower than it began (a ratio that was not on a whole step, such as an odd ceiling).
-    const moved = wanted < this.ratio ? (stepped >= this.ratio ? this.ratio - RESOLUTION.grain : stepped) : Math.max(this.ratio, stepped);
+    // A rise goes to the nearest whole step (rounding down would leave it stuck a step short whenever the room it has
+    // is less than a step; settle sits well below over, so the odd rounding up never tips it over) and never ends
+    // lower than it began (a ratio that was not on a whole step, such as an odd ceiling).
+    const nearest = Math.round(wanted / RESOLUTION.grain) * RESOLUTION.grain;
+    const moved = wanted < this.ratio ? (stepped >= this.ratio ? this.ratio - RESOLUTION.grain : stepped) : Math.max(this.ratio, nearest);
     return Math.min(this.ceiling, Math.max(this.floor, Number(moved.toFixed(4))));
   }
 }

@@ -79,7 +79,7 @@ describe("London residents", () => {
     expect(residents.group.userData).toMatchObject({ cosmetic: true, interactive: false });
   });
 
-  it("dresses all32 neighbours in the reference's relaxed knits and medium shag, with slender natural proportions", () => {
+  it("gives all 32 neighbours the player's kind of head, face and chunky hair, in relaxed knits with slender proportions", () => {
     const identities = residents.agents.map(residentIdentity);
     const looks = residents.agents.map(residentLook);
     expect(identities.filter((person) => person.gender === "woman")).toHaveLength(16);
@@ -87,12 +87,13 @@ describe("London residents", () => {
     expect(new Set(identities.map((person) => person.age))).toEqual(new Set(["young", "adult", "older"]));
     expect(looks.filter((look) => look.garment === "hoodie")).toHaveLength(16);
     expect(looks.filter((look) => look.garment === "cardigan")).toHaveLength(16);
-    expect(new Set(looks.map((look) => look.hairStyle))).toEqual(new Set(["layered"]));
+    expect(new Set(looks.map((look) => look.hairStyle))).toEqual(new Set(["choppy"]));
+    expect(new Set(looks.map((look) => look.hairSeed)).size).toBe(32);
     expect(new Set(looks.map((look) => look.hair)).size).toBeGreaterThanOrEqual(5);
     expect(new Set(looks.map((look) => look.skin)).size).toBeGreaterThanOrEqual(5);
     expect(new Set(looks.map((look) => JSON.stringify(look))).size).toBe(32);
     for (const [index, look] of looks.entries()) {
-      expect(look.face).toBe("anime"); expect(look.head).toBeGreaterThanOrEqual(1.04); expect(look.head).toBeLessThanOrEqual(1.12);
+      expect(look.face).toBe("block"); expect(look.head).toBeGreaterThanOrEqual(1.12); expect(look.head).toBeLessThanOrEqual(1.2);
       expect(look.build).toBeGreaterThanOrEqual(0.82); expect(look.build).toBeLessThan(0.96);
       expect(look.fit).toBeGreaterThanOrEqual(1.03); expect(look.fit).toBeLessThan(1.12);
       expect(look.trouserFit).toBeGreaterThanOrEqual(1.04); expect(look.trouserFit).toBeLessThan(1.12);
@@ -101,7 +102,7 @@ describe("London residents", () => {
       // Fullness compounds with anatomy; bound their product to exclude the former balloon torso/sleeves.
       expect(look.build! * look.fit!).toBeLessThan(1.08);
       expect(look.limbs! * look.fit!).toBeLessThan(0.97);
-      expect(look.hairLength).toBeGreaterThanOrEqual(1); expect(look.hairLength).toBeLessThan(1.4);
+      expect(look.hairLength).toBeGreaterThanOrEqual(0.65); expect(look.hairLength).toBeLessThan(1.45);
       expect(look.longTop).toBe(true); expect(look.legs).toBe("trousers");
       expect(look.cap).toBeUndefined(); expect(look.collar).toBeUndefined(); expect(look.pockets).toBe(false);
       // Every pair of trousers remains a muted denim blue, rather than the previous purple/khaki wardrobe.

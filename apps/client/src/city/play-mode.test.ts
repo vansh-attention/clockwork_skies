@@ -180,7 +180,7 @@ describe("play mode", () => {
   it("title -> play -> title brings back the title controls and shift target", () => {
     const { scene, controls } = setup("title", false);
     const before = settings(controls);
-    const titleShift = { x: -0.2, y: 0 }; // wide title view slides the town right
+    const titleShift = { x: 0, y: -0.13 }; // wide title view drops the town under the wordmark
     scene.setMode("play");
     expect(scene.shiftTarget).toEqual({ x: 0, y: 0 });
     expect(scene.shift).toEqual({ x: 0, y: 0 }); // snapped, no sideways slide

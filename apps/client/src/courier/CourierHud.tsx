@@ -12,6 +12,9 @@ export type CourierHudProps = {
   time: string;
   guideOpen?: boolean;
   onGuide: () => void;
+  mapOpen?: boolean;
+  /** Opens the map; the MAP button is left out without it. */
+  onMap?: () => void;
   onRestart: () => void;
   onLookAround: () => void;
 };
@@ -63,7 +66,7 @@ export function splitPrompt(prompt: string): { key: string | null; action: strin
  */
 export const keepTownFocus = (event: { preventDefault(): void }): void => event.preventDefault();
 
-export function CourierHud({ hud, time, guideOpen = false, onGuide, onRestart, onLookAround, roam = false }: CourierHudProps) {
+export function CourierHud({ hud, time, guideOpen = false, onGuide, mapOpen = false, onMap, onRestart, onLookAround, roam = false }: CourierHudProps) {
   const { task, marker, feedback } = hud;
   const againRef = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (!roam && task.done) againRef.current?.focus(); }, [task.done, roam]);
@@ -71,7 +74,10 @@ export function CourierHud({ hud, time, guideOpen = false, onGuide, onRestart, o
     <header className="flight-header city-header courier-header">
       <div className="wordmark"><span className="mark" aria-hidden="true">L</span><strong>LITTLE ISLANDS</strong></div>
       <div className="phase"><span>ON FOOT</span><b>{time}</b></div>
-      <button onMouseDown={keepTownFocus} onClick={onGuide} aria-expanded={guideOpen}>GUIDE</button>
+      <div className="header-actions">
+        {onMap && <button onMouseDown={keepTownFocus} onClick={onMap} aria-expanded={mapOpen}>MAP</button>}
+        <button onMouseDown={keepTownFocus} onClick={onGuide} aria-expanded={guideOpen}>GUIDE</button>
+      </div>
     </header>
     <button className="island-map-button" onMouseDown={keepTownFocus} onClick={onLookAround}>VIEW THE ISLAND ↗</button>
     <div className="courier-hint">WASD WALK · SHIFT RUN · SPACE JUMP · DRAG LOOK · SCROLL ZOOM</div>

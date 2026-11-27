@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { clone as cloneSkinned } from "three/addons/utils/SkeletonUtils.js";
 import { createIllustratedMaterial } from "@clockwork/render";
 import { createHillTownWalkWorld, type WalkWorld } from "../courier/walkWorld";
 import { createCityLayout, type CityLayout } from "./layout";
@@ -20,6 +21,8 @@ export type BuiltAnimals = {
   blocks(x: number, z: number, radius: number): boolean;
   /** Only releases skeleton/bone textures. The owning scene disposes mesh geometry/material during world traversal. */
   dispose(): void;
+  /** The same pets again for a copy of the island, drawn from the same geometry; positions in the island's own frame. */
+  replicate(): BuiltAnimals;
 };
 /** Includes the nose, tail sweep and a margin around every pet's ground projection. */
 export const ANIMAL_CLEARANCE = 1.55;
@@ -238,15 +241,36 @@ function animalModel(agent: AnimalAgent, material: THREE.ShaderMaterial): Animal
   return { group, mesh, bones, bodyY };
 }
 
+/** Another pet just like `source`, from the same geometry and material, with a skeleton of its own. */
+function cloneRig(source: AnimalRig): AnimalRig {
+  const group = cloneSkinned(source.group) as THREE.Group;
+  let mesh: THREE.SkinnedMesh | null = null;
+  group.traverse((object) => { if (!mesh && object instanceof THREE.SkinnedMesh) mesh = object; });
+  if (!mesh) throw new Error("cloneRig: the pet has no skinned mesh");
+  const skinned = mesh as THREE.SkinnedMesh;
+  const bones = {} as Record<BoneName, THREE.Bone>;
+  for (const bone of skinned.skeleton.bones) if ((BONE_NAMES as readonly string[]).includes(bone.name)) bones[bone.name as BoneName] = bone;
+  for (const name of BONE_NAMES) if (!bones[name]) throw new Error(`cloneRig: no "${name}" bone`);
+  return { group, mesh: skinned, bones, bodyY: source.bodyY };
+}
+
 /** Four original pets, four draw calls, one shared cel/painterly material. */
 export function buildAnimals(_palette: MaterialSource, layout: CityLayout = createCityLayout()): BuiltAnimals {
-  const agents = createAnimalAgents(layout), group = new THREE.Group();
-  group.name = "London cats and dogs";
-  group.userData = { cosmetic: true, interactive: false };
-  if (!agents.length) return { group, agents, update() {}, blocks: () => false, dispose() {} };
+  const agents = createAnimalAgents(layout);
+  if (!agents.length) return animalsOf(agents, []);
   const material = createIllustratedMaterial({ color: "#ffffff", lighting: "world", vertexColors: true, character: true, softCharacter: true, surfaceId: 0.984, outline: 0.68, grain: 0 });
   material.name = "LondonAnimalMaterial";
-  const animals = agents.map((agent) => { const rig = animalModel(agent, material); group.add(rig.group); return { agent, rig }; });
+  return animalsOf(agents, agents.map((agent) => animalModel(agent, material)));
+}
+
+/** One island's pets: the rigs `rigs` (in `agents` order) at their perches, idling (posed now unless `posed` is false). */
+function animalsOf(agents: readonly AnimalAgent[], rigs: readonly AnimalRig[], posed = true): BuiltAnimals {
+  const group = new THREE.Group();
+  group.name = "London cats and dogs";
+  group.userData = { cosmetic: true, interactive: false };
+  const replicate = () => animalsOf(agents, rigs.map(cloneRig), false);
+  if (!agents.length) return { group, agents, update() {}, blocks: () => false, dispose() {}, replicate };
+  const animals = agents.map((agent, index) => { const rig = rigs[index]!; group.add(rig.group); return { agent, rig }; });
   const update = (time: number, reduced: boolean, viewpoint?: THREE.Vector3) => {
     const t = reduced || !Number.isFinite(time) ? 0 : time;
     for (const { agent, rig } of animals) {
@@ -269,12 +293,13 @@ export function buildAnimals(_palette: MaterialSource, layout: CityLayout = crea
       b.eyes.scale.y = blink < 0.13 ? 0.14 + 0.86 * Math.abs(blink / 0.13 * 2 - 1) : 1;
     }
   };
-  update(0, false);
+  if (posed) update(0, false);
   return { group, agents, update,
     blocks(x, z, radius) {
       return animals.some(({ agent, rig }) => rig.group.visible
         && Math.hypot(x - agent.position.x, z - agent.position.z) < radius + (agent.species === "cat" ? 0.55 : 0.72) * agent.scale);
     },
     dispose() { animals.forEach(({ rig }) => rig.mesh.skeleton.dispose()); },
+    replicate,
   };
 }

@@ -7,16 +7,20 @@ import { createCityLayout, districtAt } from "./layout";
 import { CourierController, type CourierHud, type CourierMotion } from "../courier/CourierController";
 import { buildLanternfall, buildLaunchersAndGates } from "../courier/outpost";
 import type { Spinner } from "./buildCity";
-import { disposeMesh, enableShadows } from "./kit";
+import { disposeMesh, enableShadows, fineReachFor, setDetailReach, setFineReach } from "./kit";
 import { Sun } from "./sun";
 import { SKY_COLORS, Sky } from "./sky";
-import { ATMOSPHERE_RATE, blendLook, FOG_NEAR, GROUND_LIGHT, INK, londonGrade, SKY_LIGHT } from "./atmosphere";
+import { ATMOSPHERE_RATE, blendLook, FOG_NEAR, fogOutDistance, GROUND_LIGHT, INK, londonGrade, SKY_LIGHT } from "./atmosphere";
 import { buildAmbient, type BuiltAmbient } from "./ambient";
 import { createHillTownWalkWorld } from "../courier/walkWorld";
 import { buildResidents, type BuiltResidents } from "./residents";
 import { buildAnimals, type BuiltAnimals } from "./animals";
 import { GpuTimer } from "./gpuTimer";
 import { ResolutionGovernor } from "./resolution";
+import { Archipelago, archipelagoPlacements, archipelagoReach, islandsAskedFor, type ArchipelagoStats, type IslandPlacement } from "./archipelago";
+import type { LondonPlan } from "./londonPlan";
+import type { IslandAudio, PetVoice, SoundFrame } from "./IslandAudio";
+import { fit, footfalls, groundAt, hear, mixFor, PET_EARSHOT, type Listener } from "./soundscape";
 
 export type CityMode = "title" | "explore" | "play";
 export type Nudge = "left" | "right" | "up" | "down" | "in" | "out";
@@ -25,14 +29,34 @@ export type CityDiagnostics = {
   mode: CityMode; focused: number | null; calls: number; triangles: number; camera: number[]; target: number[]; courier: CourierDiagnostics | null;
   population: number;
   animals?: number;
+  /** The islands: how many are asked for, placed, peopled and still loading (see archipelago.ts). */
+  islands?: ArchipelagoStats;
   /** GPU time of the latest measured frame in milliseconds, where the browser can report it. */
   gpuMs?: number | null;
+  /** The drawing resolution, as a ratio of the window's own pixels. */
+  pixelRatio?: number;
   /** Names of the scene's top-level parts (town, Lanternfall, launchers and gates, courier...), so tests can see what is drawn. */
   parts: string[];
 };
-export type CitySceneOptions = { onPick: (district: number | null) => void; onError: (message: string) => void; onCourierHud?: (hud: CourierHud) => void };
-type CourierDebug = { teleportToObjective(): void; teleportTo(x: number, z: number): void };
-type CityWindow = Window & { __CLOCKWORK_CITY__?: () => CityDiagnostics; __CLOCKWORK_COURIER__?: CourierDebug; render_game_to_text?: () => string };
+export type CitySceneOptions = {
+  onPick: (district: number | null) => void; onError: (message: string) => void; onCourierHud?: (hud: CourierHud) => void;
+  /** Called once, when the town has drawn its first frame. */
+  onReady?: () => void;
+  /** Islands in the sea, the home island included (default: what the page's `?islands=` asks for, else one). */
+  islands?: number;
+  /** The island's sound, if it has one: the scene tells it each frame where the listener is, and of steps and camera moves. */
+  audio?: IslandAudio;
+};
+type CourierDebug = { teleportToObjective(): void; teleportTo(x: number, z: number): void; lookAlong(yaw: number): void };
+/**
+ * Debug hooks for the islands (`?debug=1`): fly the overview to island `index` (0 is home); set how far from the camera
+ * islands keep their small parts (a distance, Infinity for everywhere, or null for the default, where fog hides them).
+ */
+type IslandsDebug = { focus(index: number): void; farDetail(reach: number | null): void };
+type CityWindow = Window & {
+  __CLOCKWORK_CITY__?: () => CityDiagnostics; __CLOCKWORK_COURIER__?: CourierDebug; __CLOCKWORK_ISLANDS__?: IslandsDebug;
+  render_game_to_text?: () => string;
+};
 /** The OrbitControls settings the courier camera changes; they are put back when play ends. */
 type ControlsSettings = Pick<OrbitControls, "enablePan" | "minDistance" | "maxDistance" | "maxPolarAngle" | "autoRotate" | "enabled">;
 type Pose = { position: THREE.Vector3; target: THREE.Vector3 };
@@ -48,8 +72,11 @@ const OVERVIEW_RADIUS = 520;
 const OVERVIEW_POLAR = 1.08;
 /** Camera flights swing around this point, so they never pass through the tower. */
 const FLIGHT_PIVOT = new THREE.Vector3(0, 40, 0);
-/** On wide screens the title view slides the town right, clear of the title card. */
-const TITLE_SHIFT = -0.2;
+/**
+ * The title view drops the town to the centre-bottom of the screen, under the wordmark: a fraction of the screen
+ * height, on wide and on narrow screens. The loading page's sketch sits at the same spot (--island-y in boot.css).
+ */
+const TITLE_DROP = { wide: -0.13, narrow: -0.2 } as const;
 /** The courier HUD is republished at most this often (seconds of frame time). */
 const HUD_INTERVAL = 0.1;
 const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
@@ -62,6 +89,10 @@ const SHADOW_REFRESH = 0.1;
  * pixel on eights over the town. Fades, tint, weight and haze follow the camera between town and street (atmosphere.ts).
  */
 const LINE_STYLE = { lines: "drawn", grade: 0, lut: 1, boil: 0.9 } as const;
+/** How far the camera stands from what it looks at when the town's own sounds are gone (`far`) and when they are full (`near`). */
+const SOUND_HEIGHT = { far: 420, near: 110 } as const;
+/** She makes footsteps only when moving at least this fast (units a second). */
+const FOOTSTEP_SPEED = 0.8;
 /** Toward the sun: a mid-morning sun from the south-east-ish, low enough for long, graphic shadows. */
 const SUN_DIRECTION = new THREE.Vector3(0.52, 0.6, 0.6);
 
@@ -83,6 +114,10 @@ export class CityScene {
   private readonly ambient: BuiltAmbient;
   private readonly residents: BuiltResidents;
   private readonly animals: BuiltAnimals;
+  /** Copies of the island round the home island, loaded a slice at a time (archipelago.ts). */
+  private readonly archipelago: Archipelago;
+  /** How far from the centre the overview may look: the home island, or every island when there are more. */
+  private targetReach = 430;
   private readonly focus = new THREE.Vector3();
   private elapsed = 0;
   private shadowAge = 0;
@@ -104,13 +139,19 @@ export class CityScene {
   private readonly governor = new ResolutionGovernor(this.pixelRatio, { floor: Math.min(0.65, this.pixelRatio), ceiling: this.pixelRatio });
   private minuteShown = -1;
   /** View offset as a fraction of the screen; eased toward its target. */
-  private shift = { x: TITLE_SHIFT, y: 0 };
-  private shiftTarget = { x: TITLE_SHIFT, y: 0 };
+  private shift = { x: 0, y: 0 };
+  private shiftTarget = { x: 0, y: 0 };
+  private ready = false;
   private size = { width: 1, height: 1 };
   private courier: CourierController | null = null;
   private savedControls: ControlsSettings | null = null;
   private hudElapsed = 0;
   private courierDebug: CourierDebug | null = null;
+  private islandsDebug: IslandsDebug | null = null;
+  /** With `?debug=1&resolution=fixed` the resolution control stays off, so measurements compare like with like. */
+  private fixedResolution = false;
+  /** Debug only: how far islands keep their small parts, overriding the fog's own reach (see IslandsDebug). */
+  private farDetailReach: number | null = null;
   private pointerStart: { x: number; y: number } | null = null;
   private stats = { calls: 0, triangles: 0 };
   /** The finished look's colour grade, owned here (the composer only borrows it). */
@@ -118,6 +159,14 @@ export class CityScene {
   /** 0 = the town look, 1 = the street look; eased toward the camera's situation (see atmosphere.ts). */
   private streetLook = 0;
   private readonly gpuTimer: GpuTimer;
+  /** Where the sound is heard from, and what it hears, reused from frame to frame (see updateSound). */
+  private readonly listener: Listener = { mode: "title", x: 0, z: 0, rightX: 1, rightZ: 0, closeness: 0 };
+  private readonly soundFrame: { mix: SoundFrame["mix"]; pets: PetVoice[] } = {
+    mix: { sea: 0, river: 0, garden: 0, market: 0, works: 0, bells: 0, air: 0, music: 0, band: { gain: 0, pan: 0 } }, pets: [],
+  };
+  /** The stride as last read (NaN while she is not walking on the ground), and how many feet have come down. */
+  private stridePhase = NaN;
+  private feet = 0;
 
   constructor(private readonly container: HTMLElement, private readonly options: CitySceneOptions) {
     this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
@@ -165,6 +214,11 @@ export class CityScene {
       this.world.add(this.residents.group);
       this.animals = buildAnimals(this.city.palette, this.layout);
       this.world.add(this.animals.group);
+      const placements = archipelagoPlacements(options.islands ?? islandsAskedFor(window.location.search));
+      this.archipelago = new Archipelago({
+        world: this.world, city: this.city, ambient: this.ambient, residents: this.residents, animals: this.animals, placements,
+      });
+      if (placements.length > 1) this.targetReach = archipelagoReach(placements);
       this.world.add(...this.sun.objects);
       illustratedEnvironment.uSunDirection.value.copy(SUN_DIRECTION);
       this.spinners = [...this.city.spinners, ...outposts.flatMap((outpost) => outpost.spinners)];
@@ -194,6 +248,12 @@ export class CityScene {
       this.courierDebug = this.createCourierDebug();
       (window as CityWindow).__CLOCKWORK_CITY__ = this.debug;
       (window as CityWindow).__CLOCKWORK_COURIER__ = this.courierDebug;
+      this.fixedResolution = new URLSearchParams(window.location.search).get("resolution") === "fixed";
+      this.islandsDebug = {
+        focus: (index) => this.focusIsland(index),
+        farDetail: (reach) => { this.farDetailReach = reach; this.applyLook(); },
+      };
+      (window as CityWindow).__CLOCKWORK_ISLANDS__ = this.islandsDebug;
     }
     this.applyMode();
     this.resize();
@@ -204,6 +264,12 @@ export class CityScene {
 
   get canvas() { return this.renderer.domElement; }
 
+  /** What the map draws: the town's plan, where every island sits, and where the walker is (in play only). */
+  chart(): { plan: LondonPlan | null; islands: readonly IslandPlacement[]; walker: { x: number; z: number } | null } {
+    const at = this.mode === "play" ? this.courier?.position() ?? null : null;
+    return { plan: this.layout.plan ?? null, islands: this.archipelago.placements, walker: at ? { x: at.x, z: at.z } : null };
+  }
+
   setMode(mode: CityMode) {
     if (mode === this.mode) return;
     const previous = this.mode;
@@ -213,6 +279,9 @@ export class CityScene {
     // A new view loads and compiles new things: the resolution control starts measuring afresh.
     this.governor?.reset();
     this.focused = null;
+    // Every change of view is a sweep of the camera; setting out on foot also rings in.
+    this.options.audio?.play("whoosh");
+    if (mode === "play") this.options.audio?.play("arrive");
     if (mode === "play") {
       try {
         this.enterPlay();
@@ -221,7 +290,7 @@ export class CityScene {
         return;
       }
       this.applyMode();
-      // The courier camera is not offset sideways, so there is no slide from the title's shifted view.
+      // The courier camera is not offset, so there is no slide from the title's dropped view.
       this.shift = { ...this.shiftTarget };
       this.applyShift();
       return;
@@ -257,7 +326,20 @@ export class CityScene {
     return {
       teleportToObjective: () => { if (this.mode === "play") this.courier?.teleportToObjective(); },
       teleportTo: (x, z) => { if (this.mode === "play") this.courier?.teleportTo(x, z); },
+      lookAlong: (yaw) => { if (this.mode === "play") this.courier?.setCameraYaw(yaw); },
     };
+  }
+
+  /** Fly the overview to island `index` (0 is the home island), the whole island in view as the overview shows home. */
+  focusIsland(index: number) {
+    if (this.mode !== "explore") return;
+    const placement = this.archipelago.placements[index];
+    if (!placement) return;
+    this.focused = null;
+    this.updateShiftTarget();
+    this.options.audio?.play("whoosh");
+    const target = new THREE.Vector3(placement.x, OVERVIEW_TARGET.y, placement.z);
+    this.flyTo(this.orbitPose(OVERVIEW_RADIUS * this.reach(), OVERVIEW_POLAR, target));
   }
 
   /** Pause or resume courier input (guide open, round complete). A no-op without a controller. */
@@ -276,7 +358,10 @@ export class CityScene {
       layout: this.layout,
       freeRoam: !!this.layout.plan,
       world: this.world, camera: this.camera, controls, palette: this.city.palette, canvas: this.canvas, reducedMotion: () => this.reducedMotion,
-      people: (x, z, radius) => this.residents.blocks(x, z, radius) || (this.animals?.blocks?.(x, z, radius) ?? false),
+      people: (x, z, radius) => this.residents.blocks(x, z, radius) || (this.animals?.blocks?.(x, z, radius) ?? false)
+        || (this.archipelago?.blocks(x, z, radius) ?? false),
+      onJump: () => this.options.audio?.play("jump"),
+      onLand: () => this.options.audio?.play("land"),
     });
     this.hudElapsed = 0;
     this.courier.start();
@@ -306,6 +391,10 @@ export class CityScene {
   /** Fly to a district, or back to the whole town with null. */
   focusDistrict(index: number | null) {
     if (this.mode !== "explore") return;
+    if (index !== this.focused) {
+      this.options.audio?.play(index === null ? "zoomOut" : "zoomIn");
+      if (index !== null) this.options.audio?.play("select");
+    }
     this.focused = index;
     this.updateShiftTarget();
     this.flyTo(index === null ? this.orbitPose(OVERVIEW_RADIUS * this.reach(), OVERVIEW_POLAR, OVERVIEW_TARGET) : this.districtPose(index));
@@ -344,7 +433,9 @@ export class CityScene {
     return { mode: this.mode, focused: this.focused, calls: this.stats.calls, triangles: this.stats.triangles,
       population: this.residents.agents.length,
       animals: this.animals?.agents.length ?? 0,
+      islands: this.archipelago?.stats,
       gpuMs: this.gpuTimer?.latest ?? null,
+      pixelRatio: this.pixelRatio,
       camera: this.camera.position.toArray(), target: this.controls.target.toArray(), courier: this.courierDiagnostics(),
       parts: this.world.children.map((child) => child.name).filter((name) => name.length > 0) };
   }
@@ -374,10 +465,9 @@ export class CityScene {
     const { width } = this.size;
     const narrow = width < 700;
     this.shiftTarget = {
-      // Wide title: slide the town right of the title card.
-      x: this.mode === "title" && width >= 900 ? TITLE_SHIFT : 0,
-      // Lift a focused landmark above its district card; on phones, drop the title town below the title card.
-      y: this.mode === "title" ? (narrow ? -0.04 : 0) : this.focused !== null ? (narrow ? 0.2 : 0.12) : 0,
+      x: 0,
+      // Drop the title town under the wordmark; lift a focused landmark above its district card.
+      y: this.mode === "title" ? (narrow ? TITLE_DROP.narrow : TITLE_DROP.wide) : this.focused !== null ? (narrow ? 0.2 : 0.12) : 0,
     };
     if (this.reducedMotion) this.shift = { ...this.shiftTarget };
   }
@@ -441,7 +531,7 @@ export class CityScene {
   private keepTargetInTown() {
     const target = this.controls.target;
     const radius = Math.hypot(target.x, target.z);
-    if (radius > 430) { target.x *= 430 / radius; target.z *= 430 / radius; }
+    if (radius > this.targetReach) { target.x *= this.targetReach / radius; target.z *= this.targetReach / radius; }
     target.y = THREE.MathUtils.clamp(target.y, 0, 150);
   }
 
@@ -459,7 +549,8 @@ export class CityScene {
     const pointer = new THREE.Vector2((event.clientX - rect.left) / rect.width * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
     this.raycaster.setFromCamera(pointer, this.camera);
     const hit = this.raycaster.intersectObjects(this.city.pickables, false)[0];
-    if (!hit) return;
+    // Districts are the home island's; a copy out on the sea is looked at, not picked.
+    if (!hit || (this.archipelago && this.archipelago.islandAt(hit.point.x, hit.point.z) !== 0)) return;
     const district = districtAt(hit.point.x, hit.point.z);
     this.focusDistrict(district);
     this.options.onPick(district);
@@ -507,6 +598,8 @@ export class CityScene {
     // Walkers make way for the courier while she is on foot in the town.
     this.residents.update(this.elapsed, this.reducedMotion, this.camera.position, this.mode === "play" ? this.courier?.position() ?? null : null);
     this.animals.update(this.elapsed, this.reducedMotion, this.camera.position);
+    this.archipelago.update(this.elapsed, this.reducedMotion, this.camera, this.mode === "play" ? this.courier?.position() ?? null : null);
+    this.updateSound();
     this.fitSun(dt);
     this.renderer.info.reset();
     this.sky.update(this.camera, this.elapsed, this.pixelRatio);
@@ -515,12 +608,59 @@ export class CityScene {
     // Stable ink while walking: the deliberate eight-frame line boil otherwise looks like motion judder.
     this.composer.setStyle({ boil: this.mode === "play" ? 0 : LINE_STYLE.boil });
     this.easeLook(dt);
+    // And far enough off that they would be specks, without their finest parts (kit.ts FINE_RADIUS).
+    setFineReach(this.farDetailReach ?? fineReachFor(this.camera.fov, this.size.height * this.pixelRatio));
     this.gpuTimer.begin();
     this.composer.render(this.world, this.camera, [{ scene: this.sky.overlay, camera: this.camera }]);
     this.gpuTimer.end();
     this.stats = { calls: this.renderer.info.render.calls, triangles: this.renderer.info.render.triangles };
     this.adaptResolution(rawDt);
+    if (!this.ready) { this.ready = true; this.options.onReady?.(); }
   };
+
+  /**
+   * What the island sounds like this frame (soundscape.ts): heard from the courier while walking, and otherwise from
+   * the point the camera looks at, thinner the higher the camera stands. Places are found in the island's own
+   * coordinates, so a copy out on the sea sounds as the home island does.
+   */
+  private updateSound() {
+    const audio = this.options.audio;
+    const plan = this.layout.plan;
+    if (!audio || !plan) return;
+    const walker = this.mode === "play" && this.courier?.mode === "walk" ? this.courier : null;
+    const at = walker ? walker.position() : this.controls.target;
+    const island = this.archipelago.nearestIsland(at.x, at.z);
+    const cos = Math.cos(island.rotation), sin = Math.sin(island.rotation);
+    const dx = at.x - island.x, dz = at.z - island.z;
+    const listener = this.listener;
+    listener.mode = this.mode;
+    listener.x = cos * dx - sin * dz;
+    listener.z = sin * dx + cos * dz;
+    // The camera's right-hand side on the ground, turned into the island's frame like the position.
+    const rx = this.camera.matrixWorld.elements[0] ?? 1, rz = this.camera.matrixWorld.elements[2] ?? 0;
+    const length = Math.hypot(rx, rz) || 1;
+    listener.rightX = (cos * rx - sin * rz) / length;
+    listener.rightZ = (sin * rx + cos * rz) / length;
+    listener.closeness = walker ? 1 : fit(this.camera.position.distanceTo(this.controls.target), SOUND_HEIGHT.far, SOUND_HEIGHT.near, 0, 1);
+    const frame = this.soundFrame;
+    mixFor(listener, plan, frame.mix);
+    const pets = this.animals.agents;
+    for (let i = 0; i < pets.length; i += 1) {
+      const pet = pets[i]!;
+      const voice = frame.pets[i] ??= { id: pet.id, species: pet.species, heard: { gain: 0, pan: 0 } };
+      hear(listener, pet.x, pet.z, PET_EARSHOT.ref, PET_EARSHOT.max, voice.heard);
+      voice.heard.gain *= listener.closeness;
+    }
+    audio.update(frame);
+
+    if (!walker || walker.airborne) { this.stridePhase = NaN; return; }
+    const motion = walker.motion();
+    if (motion.speed >= FOOTSTEP_SPEED && footfalls(this.stridePhase, motion.phase) > 0) {
+      this.feet += 1;
+      audio.footstep(groundAt(listener.x, listener.z, plan), motion.run, this.feet & 1);
+    }
+    this.stridePhase = motion.phase;
+  }
 
   /** Ease the air and the ink toward the street look while walking, and the town look otherwise (atmosphere.ts). */
   private easeLook(dt: number) {
@@ -535,6 +675,8 @@ export class CityScene {
   private applyLook() {
     const look = blendLook(this.streetLook);
     illustratedEnvironment.uFogDensity.value = look.fogDensity;
+    // Islands the fog has all but hidden are drawn without their small parts (kit.ts DETAIL_RADIUS).
+    setDetailReach(this.farDetailReach ?? fogOutDistance(look.fogDensity));
     this.composer.setStyle(look.line);
     this.composer.setThickness(look.thickness);
   }
@@ -546,7 +688,9 @@ export class CityScene {
       this.courier!.focusPoint(this.focus);
       this.sun.follow(this.focus, this.courier!.mode === "fly" ? SHADOW_REACH.fly : SHADOW_REACH.walk);
     } else {
-      this.sun.follow(this.focus.set(0, 0, 0), SHADOW_REACH.town);
+      // The whole of whichever island the overview is looking at: the home island, or a copy it was flown to.
+      const island = this.archipelago?.nearestIsland(this.controls.target.x, this.controls.target.z);
+      this.sun.follow(this.focus.set(island?.x ?? 0, 0, island?.z ?? 0), SHADOW_REACH.town);
     }
     // While playing the courier (or plane) moves every frame. Over the town only gears and pennants move, once a
     // tick at most, so a few refreshes a second are plenty.
@@ -560,6 +704,7 @@ export class CityScene {
 
   /** Follow the graphics card's real load (or, failing that, the frame rate): softer when over budget, sharp when not. */
   private adaptResolution(dt: number) {
+    if (this.fixedResolution) return;
     this.governor.setCeiling(Math.min(window.devicePixelRatio || 1, 1.5));
     const next = this.governor.frame(dt, this.gpuTimer.latest);
     if (next === null) return;
@@ -605,6 +750,7 @@ export class CityScene {
     // A throwing controller must not leak the renderer, the canvas or the debug hooks below.
     try { this.courier?.dispose(); } catch (error) { console.warn("Courier cleanup failed", error); }
     this.courier = null;
+    this.archipelago?.dispose();
     this.controls.dispose();
     const materials = new Set<THREE.Material>();
     this.world.traverse((object) => {
@@ -616,6 +762,8 @@ export class CityScene {
     this.sun?.dispose();
     this.sky?.dispose();
     resetIllustratedEnvironment();
+    setDetailReach(Infinity);
+    setFineReach(Infinity);
     this.residents.dispose();
     this.animals?.dispose();
     this.composer.dispose();
@@ -627,5 +775,6 @@ export class CityScene {
     if (this.debug && target.__CLOCKWORK_CITY__ === this.debug) delete target.__CLOCKWORK_CITY__;
     if (target.render_game_to_text === this.textState) delete target.render_game_to_text;
     if (this.courierDebug && target.__CLOCKWORK_COURIER__ === this.courierDebug) delete target.__CLOCKWORK_COURIER__;
+    if (this.islandsDebug && target.__CLOCKWORK_ISLANDS__ === this.islandsDebug) delete target.__CLOCKWORK_ISLANDS__;
   }
 }

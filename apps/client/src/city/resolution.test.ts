@@ -96,6 +96,45 @@ describe("resolution governor", () => {
     expect(new Set(history.slice(-20)).size).toBe(1);
   });
 
+  it("after a drop, climbs back as far as there is room, even when that room is less than a whole step at a time", () => {
+    // 6 ms that no resolution changes and 4 ms a unit of area: 10.4 ms at 1.05, 11.3 ms at 1.15, 11.8 ms at 1.2.
+    const governor = warmed(1.05);
+    const history = settleOn(governor, 6, 4);
+    const settled = history.at(-1)!;
+    // Two steps up, each less than a step's worth of room in its prediction: rounding down would never have moved.
+    expect(settled).toBeGreaterThanOrEqual(1.15);
+    expect(6 + 4 * settled ** 2).toBeLessThanOrEqual(RESOLUTION.gpu.settle + 0.5);
+    expect(new Set(history.slice(-10)).size).toBe(1);
+  });
+
+  it("keeps the full picture while frames are on time, however hard the card works short of its limit", () => {
+    const governor = warmed(1.25);
+    // Fourteen or fifteen milliseconds a frame, every frame still in time for sixty a second (or a faster screen).
+    expect(run(governor, 8, 1 / 60, RESOLUTION.gpu.over - 1)).toBeNull();
+    expect(run(governor, 8, 1 / 72, RESOLUTION.gpu.over - 2)).toBeNull();
+    expect(governor.ratio).toBe(1.25);
+    // Past its limit, it drops even before frames are late: a heavier frame would make them so.
+    expect(run(governor, 2, 1 / 60, RESOLUTION.gpu.over + 1)).toBeLessThan(1.25);
+  });
+
+  it("lowers the resolution once frames run late with the card the reason, but not for frames the script holds up", () => {
+    const busy = warmed(1.25);
+    expect(run(busy, 2, 1 / 40, RESOLUTION.gpu.busy + 1)).toBeLessThan(1.25);
+    // Late frames but an idle card: drawing fewer pixels would not bring them back in time.
+    const scripted = warmed(1.25);
+    expect(run(scripted, 6, 1 / 40, RESOLUTION.gpu.busy - 4)).toBeNull();
+    expect(scripted.ratio).toBe(1.25);
+    // A hitch now and then (one frame in fifty) does not count as running late...
+    const hitchy = warmed(1.25);
+    for (let i = 0; i < 6 * RESOLUTION.window; i += 1) hitchy.frame(i % 50 === 0 ? 0.05 : 1 / 60, RESOLUTION.gpu.busy + 1);
+    expect(hitchy.ratio).toBe(1.25);
+    // ...but a steady stutter does, though most frames are on time: a card just past its budget misses one frame in
+    // fifteen or so, not every frame, and three or four stutters a second are plain to see.
+    const stuttering = warmed(1.25);
+    for (let i = 0; i < 6 * RESOLUTION.window; i += 1) stuttering.frame(i % 15 === 0 ? 1 / 30 : 1 / 60, RESOLUTION.gpu.busy + 1);
+    expect(stuttering.ratio).toBeLessThan(1.25);
+  });
+
   it("climbs back to full sharpness when the load goes, in steps it knows will fit", () => {
     const governor = warmed(0.8);
     const history = settleOn(governor, 2, 3);
@@ -138,7 +177,8 @@ describe("resolution governor", () => {
   it("shrugs off a card's ordinary wandering and passing stalls without touching the resolution", () => {
     const governor = warmed(1.25);
     // A millisecond or two either way, never over budget twice running.
-    for (let i = 0; i < 40; i += 1) run(governor, 1, 1 / 72, [11.4, 12.9, 13.4, 12.2][i % 4]!);
+    const over = RESOLUTION.gpu.over;
+    for (let i = 0; i < 40; i += 1) run(governor, 1, 1 / 72, [over - 1.6, over - 0.1, over + 0.4, over - 0.8][i % 4]!);
     expect(governor.ratio).toBe(1.25);
     // A stall the card had no part in (another program, a paused tab): nearly a second with a quick GPU reading.
     for (let i = 0; i < 30; i += 1) { expect(governor.frame(0.9, 14)).toBeNull(); run(governor, 1, 1 / 72, 11); }

@@ -6,10 +6,71 @@
     <meta name="theme-color" content="#75bdc3" />
     <meta name="description" content="Little Islands — a small painted island of brick lanes, corner shops, gardens and a winding river. Take a walk at your own pace." />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/src/boot.css" />
     <title>Little Islands</title>
   </head>
   <body>
     <div id="root"></div>
+    <!-- The loading page: the title in ink on paper, shown until the town has drawn its first frame (src/boot.ts). -->
+    <div id="boot" class="boot" role="status" aria-label="Loading Little Islands">
+      <!-- The island in ink, turning at the painted island's own pace. Every moving part is a transform or an opacity,
+           so it keeps moving while the town is being built and the page itself is too busy to draw (boot.css). -->
+      <svg class="boot-defs" width="0" height="0" aria-hidden="true">
+        <defs>
+          <!-- Each house is seen from the corner, like the painted ones; a few have brick fronts. -->
+          <g id="boot-house"><path d="M-14 0V-30L-3-44 8-30V0ZM8 0 18-6V-36L8-30M-3-44 7-50 18-36" /><path fill="none" stroke-width="1.2" d="M-10-24h5v6h-5zM-1-24h5v6h-5zM-6 0V-10h6V0M10-46v-8h4v10" /></g>
+          <g id="boot-house-brick"><path d="M-14 0V-30L-3-44 8-30V0ZM8 0 18-6V-36L8-30M-3-44 7-50 18-36" /><path fill="#b54332" fill-opacity=".9" stroke="none" d="M-14 0V-30H8V0Z" /><path fill="none" stroke-width="1.2" d="M-10-24h5v6h-5zM-1-24h5v6h-5zM-6 0V-10h6V0M10-46v-8h4v10" /></g>
+          <g id="boot-tall"><path d="M-12 0V-46L-2-59 8-46V0ZM8 0 17-6V-52L8-46M-2-59 7-65 17-52" /><path fill="none" stroke-width="1.2" d="M-8-40h5v6h-5zM0-40h5v6h-5zM-8-27h5v6h-5zM0-27h5v6h-5zM-5 0V-10h6V0M9-61v-8h4v10" /></g>
+          <g id="boot-tall-brick"><path d="M-12 0V-46L-2-59 8-46V0ZM8 0 17-6V-52L8-46M-2-59 7-65 17-52" /><path fill="#b54332" fill-opacity=".9" stroke="none" d="M-12 0V-46H8V0Z" /><path fill="none" stroke-width="1.2" d="M-8-40h5v6h-5zM0-40h5v6h-5zM-8-27h5v6h-5zM0-27h5v6h-5zM-5 0V-10h6V0M9-61v-8h4v10" /></g>
+          <g id="boot-tree"><path d="M0 0V-16M-10-27a10 10 0 1 0 20 0 10 10 0 1 0-20 0" /></g>
+        </defs>
+      </svg>
+      <!-- The shore. A circle looks the same however far it has turned, so it is drawn flat and stays still. -->
+      <div class="boot-shore" aria-hidden="true"></div>
+      <div class="boot-island" aria-hidden="true">
+        <div class="boot-disc">
+          <!-- The ground from above: the river. -->
+          <svg class="boot-ground" viewBox="0 0 200 200"><path d="M4 112C50 122 70 78 100 96S160 118 196 86" /></svg>
+          <i class="boot-h r0" style="left:56.7%;top:92.5%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-tall" /></svg></b></i>
+          <i class="boot-h r0" style="left:69.5%;top:88.3%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-house" /></svg></b></i>
+          <i class="boot-h r0" style="left:80.4%;top:80.4%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-tree" /></svg></b></i>
+          <i class="boot-h r1" style="left:88.3%;top:69.5%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-tall" /></svg></b></i>
+          <i class="boot-h r1" style="left:92.5%;top:56.7%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-house" /></svg></b></i>
+          <i class="boot-h r1" style="left:88.3%;top:30.5%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-tall" /></svg></b></i>
+          <i class="boot-h r1" style="left:80.4%;top:19.6%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-tree" /></svg></b></i>
+          <i class="boot-h r2" style="left:69.5%;top:11.7%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-house" /></svg></b></i>
+          <i class="boot-h r2" style="left:56.7%;top:7.5%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-tall" /></svg></b></i>
+          <i class="boot-h r2" style="left:43.3%;top:7.5%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-house" /></svg></b></i>
+          <i class="boot-h r2" style="left:30.5%;top:11.7%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-house" /></svg></b></i>
+          <i class="boot-h r2" style="left:19.6%;top:19.6%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-tree" /></svg></b></i>
+          <i class="boot-h r3" style="left:11.7%;top:30.5%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-house" /></svg></b></i>
+          <i class="boot-h r3" style="left:7.5%;top:43.3%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-house" /></svg></b></i>
+          <i class="boot-h r3" style="left:11.7%;top:69.5%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-house" /></svg></b></i>
+          <i class="boot-h r3" style="left:19.6%;top:80.4%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-tree" /></svg></b></i>
+          <i class="boot-h r4" style="left:30.5%;top:88.3%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-tall" /></svg></b></i>
+          <i class="boot-h r4" style="left:43.3%;top:92.5%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-house" /></svg></b></i>
+          <i class="boot-h r4" style="left:53.0%;top:78.8%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-house-brick" /></svg></b></i>
+          <i class="boot-h r4" style="left:67.0%;top:73.5%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-tall" /></svg></b></i>
+          <i class="boot-h r4" style="left:76.5%;top:61.8%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-house-brick" /></svg></b></i>
+          <i class="boot-h r5" style="left:78.8%;top:47.0%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-house" /></svg></b></i>
+          <i class="boot-h r5" style="left:73.5%;top:33.0%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-tall-brick" /></svg></b></i>
+          <i class="boot-h r5" style="left:61.8%;top:23.5%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-house" /></svg></b></i>
+          <i class="boot-h r5" style="left:47.0%;top:21.2%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-house-brick" /></svg></b></i>
+          <i class="boot-h r5" style="left:33.0%;top:26.5%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-tall" /></svg></b></i>
+          <i class="boot-h r6" style="left:23.5%;top:38.2%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-house-brick" /></svg></b></i>
+          <i class="boot-h r6" style="left:26.5%;top:67.0%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-tall" /></svg></b></i>
+          <i class="boot-h r6" style="left:38.2%;top:76.5%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-house-brick" /></svg></b></i>
+          <i class="boot-h r6" style="left:56.1%;top:63.7%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-house" /></svg></b></i>
+          <i class="boot-h r7" style="left:58.8%;top:37.9%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-house" /></svg></b></i>
+          <i class="boot-h r7" style="left:43.9%;top:36.3%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-house" /></svg></b></i>
+          <i class="boot-h r7" style="left:41.2%;top:62.1%"><b><svg viewBox="-19 -74 38 76"><use href="#boot-house" /></svg></b></i>
+        </div>
+      </div>
+      <div class="lockup">
+        <div class="lockup-title" aria-hidden="true"><span>LITTLE</span><em>ISLANDS</em></div>
+        <p class="boot-status"><span class="boot-line" aria-hidden="true"><i></i></span><span>Inking the rooftops</span></p>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

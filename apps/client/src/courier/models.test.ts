@@ -610,7 +610,8 @@ describe("drawn faces, the reference's way", () => {
       figure.group.updateMatrixWorld(true);
       const index = figure.mesh.geometry.getIndex()!;
       let tested = 0;
-      for (let i = 0; i < position.count; i += 17) {
+      // The townsfolk's eyes are a few flat shapes, so every third point of them is tried.
+      for (let i = 0; i < position.count; i += 3) {
         if (garment(i) !== EYES) continue;
         const hits = new THREE.Raycaster(new THREE.Vector3(position.getX(i), position.getY(i), -3), new THREE.Vector3(0, 0, 1)).intersectObject(figure.mesh);
         const skin = hits.find((hit) => garment(index.getX(hit.faceIndex! * 3)) === SKIN);

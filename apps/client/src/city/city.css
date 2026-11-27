@@ -1,29 +1,35 @@
 /* A pocket London: printed paper, red enamel signs and a city left open to explore. */
 .city-app{--ink:#283b3b;--paper:#f6f0db;--copper:#b54332;--green:#3d6653;font-family:'Trebuchet MS','Gill Sans',sans-serif;color:var(--ink)}
 .city-app h1,.city-app h2,.city-app .wordmark strong{font-family:Georgia,'Palatino Linotype',serif}
-.city-app .title-screen{padding:clamp(28px,4.5vw,72px);background:linear-gradient(90deg,#f1efdaa8 0%,#f1efda7a 25%,#f1efda00 58%)}
-.city-app .title-kicker{font-size:9px;letter-spacing:.2em;color:#354f4c}
-.city-app .title-kicker i{width:44px;background:#b54332}
-.city-app h1{font-size:clamp(64px,8.4vw,126px);font-weight:700;line-height:.82;letter-spacing:-.065em;margin:32px 0 25px;text-shadow:1px 2px 0 #f9f1dba8}
-.city-app h1>span{font-family:'Trebuchet MS','Gill Sans',sans-serif;font-size:.315em;letter-spacing:.28em;font-weight:700;margin:0 0 17px 4px}
-.city-app h1>em{font-size:1em;font-weight:400;font-style:normal;letter-spacing:-.07em;color:var(--copper)}
-.city-app .title-screen>p{max-width:440px;font-size:13px;line-height:1.7;margin:0 0 26px;color:#354f4c;text-shadow:0 1px 1px #f9f1db}
-.city-app .launch-card{width:338px;max-width:100%;padding:20px 22px;background:#f8f1dce8;border:1px solid #51625c;border-top:3px solid var(--copper);box-shadow:3px 4px 0 #334c4533}
-.city-app .launch-card::before{display:none}
-.city-app .form-heading{padding-bottom:11px;margin-bottom:12px;border-bottom:1px solid #69756b55;font-size:9px;letter-spacing:.17em}
-.city-app .form-heading strong{font-family:Georgia,serif;font-size:21px;font-weight:400;letter-spacing:.025em}
+/* The title: the wordmark and two ways in at the top (the lockup, boot.css), the island left alone beneath them. */
+.city-app.at-title{height:100svh;min-height:0;overflow:hidden}
+.city-app .title-screen{--edge:clamp(24px,3.4vw,56px);position:absolute;min-height:0;padding:0;background:linear-gradient(180deg,#f1efda9e 0%,#f1efda52 30%,#f1efda00 54%)}
+.title-top{position:absolute;top:clamp(14px,2.6vh,26px);left:var(--edge);right:var(--edge);display:flex;justify-content:space-between;align-items:center;font-size:11px;font-weight:700;letter-spacing:.16em;color:#2c4642}
+.title-links{display:flex;gap:2px;margin:0 -12px 0 auto}
+.city-app .title-manual{min-height:44px;min-width:64px;margin:0;padding:0 12px;border:0;border-radius:0;background:transparent;justify-content:center;align-items:center;font-size:11px;letter-spacing:.16em;text-underline-offset:6px}
+.city-app .title-manual:hover{color:var(--copper);text-decoration:underline}
+.title-blurb{max-width:84ch;margin:clamp(18px,3.4vh,34px) 0 0;font-size:14px;line-height:1.6;color:#2f4844;text-shadow:0 1px 1px #f9f1dbcc;text-wrap:balance}
+.city-app .lockup .form-error{margin:14px 0 0;padding:8px 14px;background:#f8f1dcf2;border:1px solid #a33b2a66}
+.title-actions{display:flex;justify-content:center;gap:12px;width:100%;margin-top:clamp(18px,2.9vh,30px)}
+.title-actions button{flex:0 1 212px;min-width:0;min-height:50px;border-radius:0;font-size:11px;letter-spacing:.15em}
+.city-app .launch{gap:20px;padding:0 20px;background:var(--copper);border-color:var(--copper);box-shadow:0 3px 0 #7e3429;transition:background .18s,transform .12s,box-shadow .12s}
+.city-app .launch:hover{background:#9c3c2e}
+.city-app .launch:active{transform:translateY(2px);box-shadow:0 1px 0 #7e3429}
+.arrow-icon{flex:none;width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:square;transition:transform .3s cubic-bezier(.16,1,.3,1)}
+.launch:hover .arrow-icon{transform:translate(2px,-2px)}
+.city-app .look-around{padding:0 16px;background:#f8f1dcde;border-color:#51625c;transition:background .18s}
+.city-app .look-around:hover{background:#fffaea}
+.city-app .title-footer{display:grid;grid-template-columns:1fr auto 1fr;align-items:end;gap:20px;left:var(--edge);right:var(--edge);font-size:11px;font-weight:700;letter-spacing:.12em;color:#1f3330}
+.city-app .title-footer>span:last-child{text-align:right}
+.city-app .title-footer small{font-size:11px;font-weight:700;letter-spacing:.04em;line-height:1.2}
+/* Arriving: once the loading page opens, the words under the wordmark settle in. The wordmark itself never moves. */
+.title-top,.title-blurb,.title-actions,.title-footer{transition:opacity .8s cubic-bezier(.16,1,.3,1) .45s,transform 1s cubic-bezier(.16,1,.3,1) .45s}
+.title-actions{transition-delay:.58s}
+.booting .title-top,.booting .title-footer{opacity:0}
+.booting .title-blurb,.booting .title-actions{opacity:0;transform:translateY(10px)}
+.city-app ::selection{background:#b5433233;color:var(--ink)}
 .city-time{font-variant-numeric:tabular-nums}
 .island-map-button{position:absolute;left:28px;bottom:28px;min-height:44px;padding:12px 17px;background:#f6f0dbeb;border:1px solid #51625c;font:11px 'Trebuchet MS',sans-serif;letter-spacing:.08em;color:#283b3b}
-.city-app .title-manual{min-height:44px;min-width:64px}
-.city-card-note{margin:0 0 18px;font-size:12px;line-height:1.65;color:#526153}
-.city-app .launch{border-radius:0;min-height:50px;background:var(--copper);border-color:var(--copper);font-size:11px;letter-spacing:.15em;box-shadow:0 3px 0 #7e3429;transition:background .18s,transform .18s}
-.city-app .launch:hover{background:#963a2d;transform:translateY(-1px)}
-.city-app .launch:active{transform:translateY(2px);box-shadow:0 1px 0 #7e3429}
-.city-app .launch-card .look-around{display:block;width:100%;min-height:44px;margin-top:12px;border-radius:0;border-color:#68756c77;background:transparent;font-size:10px;letter-spacing:.14em}
-.city-app .launch-card .look-around:hover{background:#fff7e3}
-.city-app .launch-card small{margin-top:16px;font-size:9px;line-height:1.6;letter-spacing:.01em;color:#607064}
-.city-app .title-manual{font-size:9px;margin-top:19px;letter-spacing:.16em;gap:38px}
-.city-app .title-footer{font-size:8px;letter-spacing:.16em;left:clamp(28px,4.5vw,72px);right:clamp(28px,4.5vw,72px);color:#324d49}
 .city-app.exploring .game-canvas canvas{cursor:grab}
 .city-app.exploring .game-canvas canvas:active{cursor:grabbing}
 .city-app .game-canvas canvas:focus-visible{outline:3px solid #b54332;outline-offset:-3px}
@@ -62,6 +68,9 @@
 .city-app .city-guide{background:#faf3df;border-color:#4b5c52;box-shadow:-5px 5px 0 #283b3b33}
 .city-app .city-guide h2{font-size:31px;font-weight:400;letter-spacing:-.035em}
 .city-app .city-guide>div:first-child{font-size:9px;letter-spacing:.1em}
+.city-app .city-guide .volume{display:flex;align-items:center;gap:14px;margin:0 0 18px}
+.city-app .city-guide .volume input{flex:1;margin:0;padding:0;border:0;background:transparent;accent-color:var(--green)}
+.city-app .city-guide .volume input:disabled{opacity:.45}
 .city-app .courier-panel{background:#f6f0dbed;color:var(--ink);border-color:#4b5c5277;box-shadow:3px 3px 0 #283b3b22;backdrop-filter:none}
 .city-app .courier-eyebrow{color:#7d6251;border-bottom-color:#65786a44;font-size:8px;letter-spacing:.15em}
 .city-app .courier-panel h2{font-size:25px;letter-spacing:-.025em}
@@ -73,34 +82,98 @@
 .city-app .courier-ticks{color:var(--copper)}
 .city-app .courier-prompt{background:#faf3df;border-color:#4b5c52;box-shadow:3px 3px 0 #283b3b33;letter-spacing:.035em}
 
-@media(max-height:800px) and (min-width:701px){
-  .city-app .title-screen{padding-top:28px}
-  .city-app h1{font-size:clamp(66px,8vw,100px);margin:24px 0 19px}
-  .city-app .title-screen>p{margin-bottom:20px;font-size:12px}
-  .city-app .launch-card{padding:15px 20px}
-  .city-card-note{margin-bottom:13px}
-  .city-app .launch-card small{margin-top:12px}
-  .city-app .title-manual{margin-top:13px}
+/* The MAP and GUIDE buttons at the top of the overview and the walk. */
+.header-actions{display:flex;gap:8px;pointer-events:auto}
+.city-app .header-actions button{min-height:39px;border-radius:0;background:#f6f0dbeb;font-size:11px}
+
+/*
+ * The map: a sheet of the guide's paper laid over the middle of the screen. The town on it is drawn from its own plan
+ * (IslandMap.tsx); the colours are the painted town's, flattened as a printed map would have them.
+ */
+.map-scrim{position:absolute;inset:0;z-index:5;background:#1f333057}
+.city-map{position:absolute;z-index:6;inset:0;margin:auto;width:min(1080px,calc(100% - 32px));height:fit-content;max-height:calc(100% - 32px);display:flex;flex-direction:column;background:#faf3df;border:1px solid #4b5c52;box-shadow:6px 6px 0 #283b3b33;color:var(--ink);outline:0;animation:map-unfold .45s cubic-bezier(.16,1,.3,1) both}
+.map-head{display:flex;justify-content:space-between;align-items:center;padding:6px 8px 6px 24px;border-bottom:1px solid #263d3944;font-size:11px;font-weight:700;letter-spacing:.14em}
+.map-head button{display:grid;place-items:center;width:44px;height:44px;padding:0;border:0;background:transparent}
+.map-head button:hover{background:transparent;color:var(--copper)}
+.map-icon{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round}
+.map-body{flex:1;min-height:0;overflow:auto;display:grid;grid-template-columns:minmax(0,1.18fr) minmax(290px,.82fr);gap:24px 30px;align-content:start;padding:22px 24px 26px;scrollbar-color:#51625c77 transparent;scrollbar-width:thin}
+.map-sheet{min-width:0}
+.map-plan{display:block;width:100%;height:auto;max-height:max(280px,calc(100svh - 210px));background:#cfe2da;border:1px solid #4b5c5266}
+.map-shore{fill:#f4ecd4;stroke:#283b3b;stroke-width:2.2}
+.map-green{fill:#b5cba0}
+.map-street{fill:none;stroke:#fffdf5;stroke-linecap:round;stroke-linejoin:round}
+.map-river{fill:none;stroke:#7fb4ae;stroke-linejoin:round}
+.map-bridge{fill:#faf3df;stroke:#283b3b;stroke-width:1}
+.map-north{fill:none;stroke:#283b3b;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.map-north text{fill:#283b3b;stroke:none;font:700 11px 'Trebuchet MS','Gill Sans',sans-serif;text-anchor:middle}
+.map-pin{cursor:pointer}
+.map-pin circle{fill:#faf3df;stroke:#283b3b;stroke-width:1.6;transition:fill .18s}
+.map-pin text{fill:#283b3b;font:700 11px 'Trebuchet MS','Gill Sans',sans-serif;text-anchor:middle;dominant-baseline:central;pointer-events:none}
+.map-pin:hover circle{fill:#fff}
+.map-pin.is-picked circle{fill:var(--copper);stroke:#7e3429}
+.map-pin.is-picked text{fill:#fff4d8}
+.map-here circle{fill:var(--copper);stroke:#faf3df;stroke-width:1.4}
+.map-here .map-here-ring{fill:none;stroke:var(--copper);stroke-width:1.4;transform-box:fill-box;transform-origin:center;animation:map-ping 1.9s ease-out infinite}
+.map-key{display:flex;flex-wrap:wrap;gap:6px 20px;margin:12px 0 0;font-size:11px;line-height:1.4;letter-spacing:.04em;color:#435e53}
+.map-key span::before{content:"";display:inline-block;width:14px;height:8px;margin-right:7px}
+.key-river::before{background:#7fb4ae}
+.key-green::before{background:#b5cba0}
+.key-bridge::before{background:#faf3df;outline:1px solid #283b3b;outline-offset:-1px}
+.map-key .key-here::before{width:8px;border-radius:50%;background:var(--copper)}
+.map-side h2,.map-isles h2{margin:0 0 8px;font-size:31px;font-weight:400;line-height:1.08;letter-spacing:-.035em}
+.map-lede{max-width:60ch;margin:0 0 16px;font-size:13px;line-height:1.6;color:#435e53}
+.map-places{list-style:none;margin:0;padding:0;border-top:1px solid #65786a44}
+.map-places button{display:grid;grid-template-columns:24px 1fr;column-gap:12px;align-items:center;width:100%;min-height:44px;padding:6px 10px;border:0;border-bottom:1px solid #65786a33;border-radius:0;background:transparent;text-align:left;font-weight:400;letter-spacing:0;transition:background .15s}
+.map-places b,.map-isles li>b{display:grid;place-items:center;width:24px;height:24px;border:1px solid currentColor;border-radius:50%;font-size:11px;font-weight:700}
+.map-places b{grid-row:1 / 3}
+.map-places span{font-size:14px;line-height:1.25}
+.map-places small{font-size:11px;line-height:1.3;letter-spacing:.09em;color:#5d7165}
+.map-places button:hover{background:#fff9eab3}
+.map-places button[aria-pressed=true]{background:#344f48;color:var(--paper)}
+.map-places button[aria-pressed=true] small{color:#cfd9c5}
+.map-note{min-height:112px;margin-top:16px}
+.map-note h3,.map-isles h3{margin:0 0 4px;font:400 20px/1.2 Georgia,'Palatino Linotype',serif;letter-spacing:-.02em}
+.map-note p,.map-isles li p{max-width:60ch;margin:0 0 12px;font-size:13px;line-height:1.6;color:#435e53}
+.city-app .map-go{min-height:40px;padding:0 16px;border-radius:0;background:var(--copper);border-color:var(--copper);color:#fff4d8;font-size:11px;letter-spacing:.14em;transition:background .18s}
+.city-app .map-go:hover{background:#9c3c2e}
+.map-isles{grid-column:1 / -1;padding-top:24px;border-top:1px solid #263d3933}
+.map-isles-row{display:grid;grid-template-columns:minmax(180px,250px) 1fr;gap:26px;align-items:start}
+.map-sea{display:block;width:100%;height:auto;background:#cfe2da;border:1px solid #4b5c5266}
+.map-ring{fill:none;stroke:#283b3b55;stroke-width:5;stroke-dasharray:26 34}
+.map-isle{fill:#f4ecd4;stroke:#283b3b;stroke-width:9}
+.map-isle.is-home{fill:var(--copper);stroke:#7e3429}
+.map-sea text{fill:#283b3b;font-family:'Trebuchet MS','Gill Sans',sans-serif;font-weight:700;text-anchor:middle}
+.map-isle.is-home+text{fill:#fff4d8}
+.map-isles ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:18px 26px}
+.map-isles li{display:grid;grid-template-columns:24px 1fr;gap:12px;align-items:start}
+@keyframes map-unfold{from{opacity:0;clip-path:inset(0 44% 0 44%)}to{opacity:1;clip-path:inset(0)}}
+@keyframes map-ping{from{transform:scale(.6);opacity:1}to{transform:scale(2.3);opacity:0}}
+@media(max-width:860px){
+  .map-body{grid-template-columns:minmax(0,1fr);padding:16px}
+  .map-plan{max-height:none}
+  /* The plan is drawn smaller here, so its pins are drawn larger on it to stay readable. */
+  .map-pin circle{r:17px}
+  .map-pin text{font-size:15px}
+  .map-isles-row{grid-template-columns:minmax(0,1fr)}
+  .map-sea{max-width:260px}
 }
-@media(max-height:620px) and (min-width:701px){
-  .city-app .title-screen{overflow-y:auto;padding-top:24px;padding-bottom:24px}
-  .city-app .title-footer{position:static;margin-top:25px}
+@media(max-height:720px){
+  .title-blurb{display:none}
+}
+@media(max-height:620px){
+  .city-app .title-footer{display:none}
+}
+@media(max-height:480px){
+  .title-actions{margin-top:12px}
+  .title-actions button{min-height:44px}
 }
 @media(max-width:700px){
-  .city-app.at-title{height:100svh;overflow:auto}
-  .city-app .title-screen{min-height:100svh;padding:28px 24px 35px;background:linear-gradient(180deg,#f1efda99 0%,#f1efda55 26%,#f1efda00 46%,#f1efda66 69%,#f1efdad9 100%);display:flex;flex-direction:column;align-items:flex-start}
-  .city-app .title-screen>*{flex-shrink:0}
-  .city-app .title-kicker{font-size:8px;letter-spacing:.14em}
-  .city-app h1{font-size:clamp(59px,16.5vw,105px);margin:25px 0 12px}
-  .city-app h1>span{font-size:.29em;letter-spacing:.25em;margin-bottom:11px}
-  .city-app .title-screen>p{font-size:11px;max-width:320px;line-height:1.6;margin-bottom:18px}
-  .city-app .launch-card{width:308px;margin-top:auto;padding:14px 18px}
-  .city-app .form-heading{padding-bottom:7px;margin-bottom:9px}
-  .city-card-note{font-size:11px;margin-bottom:12px}
-  .city-app .launch-card small{margin-top:10px;font-size:8px}
-  .city-app .launch-card .look-around{margin-top:9px;min-height:39px}
-  .city-app .title-manual{position:absolute;right:24px;bottom:39px;font-size:8px;gap:13px}
-  .city-app .title-footer{display:none}
+  .title-top>span,.city-app .title-footer{display:none}
+  .title-blurb{max-width:none;font-size:12px}
+  .title-blurb>span{display:block}
+  .title-actions{gap:10px;max-width:360px}
+  .title-actions button{flex:1 1 0;font-size:11px;letter-spacing:.1em}
+  .city-app .launch{gap:8px;padding:0 14px}
   .city-app .city-header{top:12px;left:12px;right:12px}
   .city-app .wordmark strong{display:none}
   .city-app .phase{padding:7px 10px;gap:9px}
@@ -119,8 +192,4 @@
   .district-actions .district-back{margin-left:0}
   .city-app .control-hint{display:none}
   .city-app .courier-panel h2{font-size:18px}
-}
-@media(max-width:420px){
-  .city-app .title-manual{position:static;margin-top:13px}
-  .city-app .title-screen{padding-bottom:22px}
 }

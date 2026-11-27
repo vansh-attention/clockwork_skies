@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { clone as cloneSkinned } from "three/addons/utils/SkeletonUtils.js";
 import { createIllustratedMaterial } from "@clockwork/render";
 
 /**
@@ -19,7 +20,10 @@ export type FigureLook = Readonly<{
   skin: string;
   hair: string;
   /** "long": a bob's shell with long hair down the back and locks framing the face. */
-  hairStyle?: "short" | "bob" | "bun" | "long" | "layered" | "messenger";
+  /** "choppy": a chunky faceted cut with a jagged fringe and hem, made to sit with the "block" face. */
+  hairStyle?: "short" | "bob" | "bun" | "long" | "layered" | "messenger" | "choppy";
+  /** Which way a choppy cut's fringe and hem fall: any whole number, one per person. */
+  hairSeed?: number;
   /** Layered side/cheek/nape length: 1 short, 1.5–1.8 softly shaggy at the neck/shoulders. Crown stays fixed. */
   hairLength?: number;
   jacket: string;
@@ -52,9 +56,10 @@ export type FigureLook = Readonly<{
    * "plain" (default): drawn the reference's way, flush with the face: small dark eyes under a lid stroke, thin brows,
    * a thin mouth, no nose bump. "anime": a calm, half-lidded anime face like the reference's own character's: almond
    * eyes under a heavy lid line flicked out at the corner, a dark iris, a lid crease, thin brows, a small pointed
-   * chin. "cute": larger round eyes with a highlight and a little blush.
+   * chin. "cute": larger round eyes with a highlight and a little blush. "block": the townsfolk's face, drawn in the
+   * player's manner: a round head in flat facets, bold brow bars, solid dark eyes under a lid, a short flat mouth.
    */
-  face?: "plain" | "cute" | "anime";
+  face?: "plain" | "cute" | "anime" | "block";
   /** The lower, lit part of an anime iris. */
   iris?: string;
   expression?: "gentle" | "bright" | "calm";
@@ -207,6 +212,8 @@ type LoftOptions = Readonly<{
   wash?: number;
   /** A genuine opening between cloth layers, such as the front of a cardigan. */
   openAt?: (point: THREE.Vector3) => boolean;
+  /** Flat facets with hard edges between them (each face has corners of its own), not a smooth skin. */
+  faceted?: boolean;
 }>;
 
 /** Collects the figure's vertices with their skin, colour and garment; merges into one skinned geometry. */
@@ -226,6 +233,15 @@ class FigureBuilder {
     const [bone, other = bone, weight = 0] = skin;
     this.skinIndex.push(bone, other, 0, 0);
     this.skinWeight.push(1 - weight, weight, 0, 0);
+    return index;
+  }
+
+  /** A second vertex in the same place as vertex `i`, so a facet can have a normal of its own. */
+  private copy(i: number): number {
+    const index = this.positions.length / 3;
+    for (let k = 0; k < 3; k += 1) { this.positions.push(this.positions[i * 3 + k]!); this.colors.push(this.colors[i * 3 + k]!); }
+    this.ids.push(this.ids[i]!);
+    for (let k = 0; k < 4; k += 1) { this.skinIndex.push(this.skinIndex[i * 4 + k]!); this.skinWeight.push(this.skinWeight[i * 4 + k]!); }
     return index;
   }
 
@@ -344,6 +360,12 @@ class FigureBuilder {
           const centre = [a, b, c, d].reduce((sum, index) => sum.add(v(this.positions[index * 3]!, this.positions[index * 3 + 1]!, this.positions[index * 3 + 2]!)), new THREE.Vector3()).multiplyScalar(0.25);
           if (options.openAt(centre)) continue;
         }
+        if (options.faceted) {
+          const fa = this.copy(a), fb = this.copy(b), fc = this.copy(c), fd = this.copy(d);
+          this.face(fa, fb, fc, inside);
+          this.face(fa, fc, fd, inside);
+          continue;
+        }
         this.face(a, b, c, inside);
         this.face(a, c, d, inside);
       }
@@ -352,7 +374,11 @@ class FigureBuilder {
       const ring = rings[ringIndex]!;
       const centre = this.vertex(ring.at, ring.skin, color, garment);
       const inside = ring.at.clone().add(inward);
-      for (let i = 0; i < n; i += 1) this.face(centre, start + ringIndex * n + i, start + ringIndex * n + (i + 1) % n, inside);
+      for (let i = 0; i < n; i += 1) {
+        const a = start + ringIndex * n + i, b = start + ringIndex * n + (i + 1) % n;
+        if (options.faceted) this.face(this.copy(centre), this.copy(a), this.copy(b), inside);
+        else this.face(centre, a, b, inside);
+      }
     };
     if (options.capStart) cap(0, rings[1]!.at.clone().sub(rings[0]!.at).normalize().multiplyScalar(0.01));
     if (options.capEnd) cap(rings.length - 1, rings[rings.length - 2]!.at.clone().sub(rings[rings.length - 1]!.at).normalize().multiplyScalar(0.01));
@@ -940,11 +966,16 @@ function addBody(builder: FigureBuilder, look: FigureLook, w: number): void {
       [3.265, 0.153, 0.184, -0.027], [3.295, 0.179, 0.207, -0.016], [3.325, 0.199, 0.223, -0.008],
       [3.35, 0.212, 0.235, -0.003], [3.375, 0.22, 0.244, 0], [3.405, 0.225, 0.25, 0.002], [3.435, 0.228, 0.252, 0.003]]
     : [[3.16, 0.07, 0.06, -0.135], [3.2, 0.13, 0.13, -0.085], [3.27, 0.185, 0.2, -0.04], [3.36, 0.218, 0.236, -0.012]];
-  const headRings: [y: number, rx: number, rz: number, z: number][] = [
+  const block = look.face === "block";
+  // The block head is rounder and fuller in the cheek and jaw, in a few broad rings so its facets read.
+  const headRings: [y: number, rx: number, rz: number, z: number][] = block ? [
+    [3.165, 0.062, 0.075, -0.052], [3.21, 0.142, 0.152, -0.034], [3.285, 0.206, 0.21, -0.014], [3.385, 0.246, 0.243, 0],
+    [3.49, 0.258, 0.252, 0.004], [3.59, 0.25, 0.252, 0.008], [3.68, 0.212, 0.225, 0.012], [3.75, 0.14, 0.152, 0.014], [3.785, 0.03, 0.035, 0.014],
+  ] : [
     ...jaw,
     [3.47, 0.232, 0.25, 0.0], [3.58, 0.232, 0.252, 0.008], [3.67, 0.205, 0.228, 0.012], [3.74, 0.14, 0.16, 0.014], [3.785, 0.03, 0.035, 0.014],
   ];
-  const flatFace = look.face === "anime" ? 0.055 : 0.22;
+  const flatFace = look.face === "anime" ? 0.055 : block ? 0.16 : 0.22;
   const facialRelief = (x: number, y: number) => messenger
     ? -0.012 * Math.exp(-((x / 0.025) ** 2) - ((y - 3.372) / 0.043) ** 2)
       - 0.007 * Math.exp(-((x / 0.03) ** 2) - ((y - 3.35) / 0.022) ** 2)
@@ -958,7 +989,7 @@ function addBody(builder: FigureBuilder, look: FigureLook, w: number): void {
       - 0.009 * Math.exp(-(((Math.abs(x) - 0.122) / 0.051) ** 2) - ((y - 3.366) / 0.047) ** 2)
     : 0;
   builder.loft(headRings.map(([y, rx, rz, z]) => ({ at: hp(0, y, z), rx: rx * s, rz: rz * s, skin: [head] as Skin })), {
-    segments: look.face === "anime" ? 48 : 32, garment: "skin", color: look.skin, capStart: true, capEnd: true, flatFront: flatFace,
+    segments: look.face === "anime" ? 48 : block ? 16 : 32, garment: "skin", color: look.skin, capStart: true, capEnd: true, flatFront: flatFace, faceted: block,
     deform: (point, _ring, angle) => {
       if (Math.sin(angle) > 0.25) point.z += facialRelief(point.x / s, CHIN + (point.y + drop - CHIN) / s) * s * THREE.MathUtils.smoothstep(Math.sin(angle), 0.25, 0.85);
       return point;
@@ -978,7 +1009,7 @@ function addBody(builder: FigureBuilder, look: FigureLook, w: number): void {
     }
   }
   // Ears, except under a cute bob, which covers them.
-  if (look.face !== "cute" && look.face !== "anime") for (const side of [-1, 1]) builder.blob(hp(side * 0.232, 3.44, 0.02), sized(0.035, 0.07, 0.05), [head], "skin", look.skin, [8, 6]);
+  if (look.face !== "cute" && look.face !== "anime") for (const side of [-1, 1]) builder.blob(hp(side * (block ? 0.258 : 0.232), block ? 3.4 : 3.44, 0.02), sized(0.035, 0.07, 0.05), [head], "skin", look.skin, block ? [6, 4] : [8, 6]);
   // Fine ink lies against the sculpted cheeks, nose and lip plane, so three-quarter views keep an actual face.
   const flush = (x: number, y: number, z: number, w: number, h: number, bone: number, garment: "skin" | "eyes" | "hair", colour: string, depth = 0.005) =>
     builder.blob(hp(x, y, z), sized(w, h, depth), [bone], garment, colour, [10, 5]);
@@ -1076,6 +1107,62 @@ function addBody(builder: FigureBuilder, look: FigureLook, w: number): void {
       builder.blob(hp(side * (messenger ? 0.239 : 0.227), messenger ? 3.416 : 3.407, 0.01), sized(0.026, messenger ? 0.047 : 0.052, 0.033), [head], "skin", look.skin, [10, 8]);
       if (messenger) builder.blob(hp(side * 0.245, 3.415, -0.016), sized(0.014, 0.028, 0.008), [head], "skin", new THREE.Color(look.skin).lerp(new THREE.Color("#c88f8a"), 0.3).getStyle(), [8, 6]);
     }
+  } else if (block) {
+    // The player's manner of face, drawn afresh: flat shapes of ink lying on the head's front. Bold brow bars, a lid
+    // band, solid dark eyes with a flat top, a wedge of shade for the nose and a short flat mouth.
+    const frontZ = (x: number, y: number): number => {
+      let a = headRings[0]!, b = headRings[1]!;
+      for (let i = 0; i < headRings.length - 1; i += 1) if (y >= headRings[i]![0]) { a = headRings[i]!; b = headRings[i + 1]!; }
+      const t = THREE.MathUtils.clamp((y - a[0]) / (b[0] - a[0]), 0, 1);
+      const rx = THREE.MathUtils.lerp(a[1], b[1], t), rz = THREE.MathUtils.lerp(a[2], b[2], t), z = THREE.MathUtils.lerp(a[3], b[3], t);
+      const c = Math.min(0.99, Math.abs(x) / rx);
+      return z - Math.min(Math.sqrt(1 - c * c) * rz, rz * (1 - flatFace * (1 - c * 0.5)));
+    };
+    const ink = (points: readonly (readonly [number, number])[], bone: number, garment: "skin" | "eyes" | "hair", colour: string, layer = 0.008) =>
+      builder.patch(points.map(([x, y]) => new THREE.Vector2(x, y)), (point) => hp(point.x, point.y, frontZ(point.x, point.y) - layer), [bone], garment, colour);
+    const skinTone = new THREE.Color(look.skin);
+    const dark = skinTone.getHSL({ h: 0, s: 0, l: 0 }).l < 0.45;
+    const shade = (amount: number) => skinTone.clone().lerp(new THREE.Color(dark ? "#3b2320" : "#b9807c"), amount).getStyle();
+    const eyeInk = dark ? "#120e10" : "#1d1a1e";
+    const mood = look.expression ?? "gentle";
+    const young = look.age === "young", older = look.age === "older";
+    const eyeY = 3.385, eyeX = 0.1;
+    const trait = (n: number) => { const x = Math.sin(((look.hairSeed ?? 0) + 3) * 91.3458 + n * 47.853) * 24634.6345; return x - Math.floor(x); };
+    const eyeW = (young ? 0.033 : 0.029) * (0.92 + trait(1) * 0.16), eyeH = (young ? 0.042 : older ? 0.03 : 0.037) * (mood === "calm" ? 0.85 : 1) * (0.92 + trait(2) * 0.16);
+    // A bright face has round, open eyes; the others a level upper lid.
+    const lidded = mood !== "bright";
+    const browColour = new THREE.Color(look.hair).lerp(new THREE.Color("#1c1a1c"), older ? 0.1 : 0.45).getStyle();
+    for (const side of [-1, 1]) {
+      const x = side * eyeX;
+      // The lid: a band of shade between brow and eye.
+      ink([[x - 0.046, eyeY + 0.014], [x + 0.046, eyeY + 0.014], [x + 0.042, eyeY + 0.04], [x - 0.042, eyeY + 0.04]], head, "skin", shade(0.22), 0.004);
+      // The eye: flat on top, round below.
+      const under = Array.from({ length: 9 }, (_, i): [number, number] => {
+        const a = Math.PI * (i / 8);
+        return [x + Math.cos(a) * eyeW, eyeY + 0.008 - Math.sin(a) * eyeH];
+      });
+      const over = Array.from({ length: 7 }, (_, i): [number, number] => {
+        const a = Math.PI * (1 + (i + 1) / 8);
+        return [x + Math.cos(a) * eyeW, eyeY + 0.008 - Math.sin(a) * eyeH * 0.55];
+      });
+      ink(lidded ? under : [...under, ...over], eyes, "eyes", eyeInk, 0.009);
+      if (lidded) ink([[x - eyeW - 0.008, eyeY + 0.006], [x + eyeW + 0.008, eyeY + 0.006], [x + eyeW + 0.006, eyeY + 0.014], [x - eyeW - 0.006, eyeY + 0.014]], eyes, "eyes", eyeInk, 0.011);
+      // On dark skin a paler line under the eye keeps it readable.
+      if (dark) ink([[x - eyeW, eyeY - eyeH - 0.004], [x + eyeW, eyeY - eyeH - 0.004], [x + eyeW * 0.8, eyeY - eyeH - 0.011], [x - eyeW * 0.8, eyeY - eyeH - 0.011]], head, "skin", skinTone.clone().lerp(new THREE.Color("#f3d9c4"), 0.22).getStyle(), 0.004);
+      // The brow: a thick bar, lifted for a bright face, level for a calm one, a little stern otherwise.
+      const inner = (mood === "bright" ? 0.006 : mood === "calm" ? 0.002 : -0.004) + (trait(3) - 0.5) * 0.008, lift = (mood === "bright" ? 0.012 : 0.002) + trait(4) * 0.006;
+      const browY = eyeY + 0.06 + lift, half = 0.008 + trait(5) * 0.005;
+      const innerX = x - side * 0.05, outerX = x + side * 0.054;
+      ink([[innerX, browY + inner + half], [outerX, browY + half * 0.8], [outerX, browY - half * 0.6], [innerX, browY + inner - half]], head, "hair", browColour, 0.012);
+      if (older) ink([[x - 0.04, eyeY - eyeH - 0.016], [x + 0.036, eyeY - eyeH - 0.022], [x + 0.036, eyeY - eyeH - 0.028], [x - 0.04, eyeY - eyeH - 0.022]], head, "skin", shade(0.3), 0.004);
+    }
+    // Nose: a wedge of shade down one side of it.
+    ink([[0.002, 3.345], [0.026, 3.297], [0.0, 3.297]], head, "skin", shade(0.3), 0.005);
+    // Mouth: short and flat; a bright face turns up at the ends.
+    const mouthY = 3.248, mouthW = (young ? 0.028 : 0.035) * (0.9 + trait(6) * 0.2), turn = mood === "bright" ? 0.008 : mood === "calm" ? 0.002 : -0.002;
+    ink([[-mouthW, mouthY + turn + 0.005], [0, mouthY + 0.005], [mouthW, mouthY + turn + 0.005], [mouthW, mouthY + turn - 0.005], [0, mouthY - 0.005], [-mouthW, mouthY + turn - 0.005]],
+      head, "skin", skinTone.clone().lerp(new THREE.Color("#2a1a1e"), dark ? 0.8 : 0.72).getStyle(), 0.006);
+    if (older) for (const side of [-1, 1]) ink([[side * 0.056, 3.3], [side * 0.064, 3.3], [side * 0.076, 3.245], [side * 0.07, 3.245]], head, "skin", shade(0.28), 0.004);
   } else if (look.face === "cute") {
     // Larger eyes set a little lower and wider, each with a highlight; a small mouth and a touch of blush, almost
     // flush with the face so they read as colour rather than bumps. No nose; the fringe covers the brows.
@@ -1164,6 +1251,49 @@ function addBody(builder: FigureBuilder, look: FigureLook, w: number): void {
         return point;
       },
     });
+  } else if (look.hairStyle === "choppy") {
+    // A chunky cut in flat facets: a shell over the skull, open at the face, with a jagged hem; and a fringe of
+    // uneven spikes across the forehead that stops above the brows.
+    const seed = look.hairSeed ?? 0;
+    const chance = (n: number) => { const x = Math.sin((seed + 1) * 12.9898 + n * 78.233) * 43758.5453; return x - Math.floor(x); };
+    const length = THREE.MathUtils.clamp(look.hairLength ?? 1, 0.6, 1.8);
+    const hem = 3.4 - (length - 1) * 0.3;
+    const sides = 14;
+    // Rings must climb in order: a short cut starts above the lowest of them, and clear of the wide part of the head.
+    const wide = Math.max(0, hem - 3.33) * 0.13;
+    const upper: [number, number, number, number][] = [
+      [3.41, 0.278, 0.274, 0.014], [3.5, 0.284, 0.279, 0.01], [3.6, 0.277, 0.278, 0.012],
+      [3.69, 0.242, 0.252, 0.014], [3.762, 0.168, 0.178, 0.016], [3.808, 0.04, 0.04, 0.016],
+    ];
+    const shell: [number, number, number, number][] = [[hem, 0.258 + wide, 0.262 + wide, 0.024], ...upper.filter(([y]) => y > hem + 0.045)];
+    builder.loft(shell.map(hairAt), {
+      segments: sides, garment: "hair", color: look.hair, capStart: true, capEnd: true, faceted: true, wash: 0.1,
+      deform: (point, ring, angle) => {
+        const rawY = CHIN + (point.y + drop - CHIN) / s;
+        const opening = 1 - THREE.MathUtils.smoothstep(rawY, 3.52, 3.63);
+        point.z += Math.max(0, Math.sin(angle)) ** 2 * opening * 0.21 * s;
+        // The hem hangs in uneven points.
+        if (ring === 0) {
+          const tip = chance(Math.round(angle / (Math.PI * 2) * sides));
+          // However short the sides, the back comes down to the nape.
+          point.y -= ((0.015 + 0.065 * tip) + Math.max(0, -Math.sin(angle)) * Math.max(0, hem - 3.3)) * s;
+          point.x *= 1 + 0.07 * tip;
+        }
+        return point;
+      },
+    });
+    if (look.fringe !== false) {
+      const front = (x: number) => 0.012 - 0.279 * Math.sqrt(Math.max(0.05, 1 - (x / 0.284) ** 2));
+      const brow = (x: number) => 0.004 - 0.252 * (1 - flatFace) * Math.sqrt(Math.max(0.2, 1 - (x / 0.262) ** 2));
+      const spikes = 6, span = 0.4, sweep = (chance(40) - 0.5) * 0.09;
+      const colour = new THREE.Color(look.hair).multiplyScalar(0.93).getStyle();
+      for (let i = 0; i < spikes; i += 1) {
+        const left = -span / 2 + (i / spikes) * span - 0.012, right = -span / 2 + ((i + 1) / spikes) * span + 0.012;
+        const tipX = (left + right) / 2 + sweep + (chance(i) - 0.5) * 0.04;
+        const tipY = 3.515 + chance(i + 10) * 0.05 + Math.abs(tipX) * 0.1;
+        builder.panel([hp(left, 3.66, front(left) - 0.004), hp(right, 3.66, front(right) - 0.004), hp(tipX, tipY, brow(tipX) - 0.03)], [head], "hair", colour);
+      }
+    }
   } else if (look.fringe) {
     // A blunt fringe: the bob covers the sides and back up to the brow line, and a closed cap over the crown comes
     // down across the forehead to just above the eyes.
@@ -1629,6 +1759,40 @@ export function animateFigureExpression(figure: Figure, time: number, reduced: b
   eyes.position.x += Math.sin(t * 0.63 + seed) * 0.003 * lively;
   figure.bones.head.rotation.y += Math.sin(t * 0.47 + seed) * 0.025 * lively;
   figure.bones.head.rotation.z += Math.sin(t * 0.39 + seed * 1.3) * 0.009 * lively;
+}
+
+/**
+ * Another person just like `source`, drawn from the very same geometry and material (nothing is built or uploaded
+ * again), with a skeleton of their own so they can be posed on their own: a copy of the island's townsfolk costs a
+ * few bones each. Only drawn figures (createFigure) can be copied this way.
+ */
+export function cloneFigure(source: Figure): Figure {
+  if (source.applyAuthoredPose) throw new Error("cloneFigure copies drawn figures, not authored ones");
+  const group = cloneSkinned(source.group) as THREE.Group;
+  let mesh: THREE.SkinnedMesh | null = null;
+  group.traverse((object) => { if (!mesh && object instanceof THREE.SkinnedMesh) mesh = object; });
+  if (!mesh) throw new Error("cloneFigure: the figure has no skinned mesh");
+  const skinned = mesh as THREE.SkinnedMesh;
+  const byName = new Map(skinned.skeleton.bones.map((bone) => [bone.name, bone] as const));
+  const pick = (name: BoneName) => {
+    const bone = byName.get(name);
+    if (!bone) throw new Error(`cloneFigure: no "${name}" bone`);
+    return bone;
+  };
+  const pair = (name: "clavicle" | "upperArm" | "foreArm" | "hand" | "thigh" | "shin" | "foot"): [THREE.Bone, THREE.Bone] =>
+    [pick(`${name}L` as BoneName), pick(`${name}R` as BoneName)];
+  return {
+    ...source,
+    group,
+    mesh: skinned,
+    hipsRest: source.hipsRest.clone(),
+    eyesRest: source.eyesRest.clone(),
+    bones: {
+      hips: pick("hips"), spine: pick("spine"), chest: pick("chest"), neck: pick("neck"), head: pick("head"), eyes: pick("eyes"), bag: pick("bag"),
+      clavicle: pair("clavicle"), upperArm: pair("upperArm"), foreArm: pair("foreArm"), hand: pair("hand"),
+      thigh: pair("thigh"), shin: pair("shin"), foot: pair("foot"),
+    },
+  };
 }
 
 /** Dispose of a figure's geometry and bone texture (the material is shared and stays). */

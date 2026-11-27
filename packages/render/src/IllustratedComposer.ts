@@ -165,12 +165,13 @@ const outlineFragment = /* glsl */ `
   float drawnEdgeAt(vec2 uv, float centreId, vec4 centreInfo, float centreRaw) {
     vec2 px = uThickness * clamp(uResolution.y / 1000.0, 0.8, 1.8) / uResolution;
     vec2 offsets[5] = vec2[5](vec2(0.0), vec2(-px.x, 0.0), vec2(px.x, 0.0), vec2(0.0, -px.y), vec2(0.0, px.y));
-    float ids[5];
-    float raws[5];
-    float depths[5];
-    float masks[5];
-    float breaks[5];
-    vec3 normals[5];
+    // Filled in full below; zeroed here only so every shader compiler can see that (Direct3D's warns otherwise).
+    float ids[5] = float[5](0.0, 0.0, 0.0, 0.0, 0.0);
+    float raws[5] = float[5](0.0, 0.0, 0.0, 0.0, 0.0);
+    float depths[5] = float[5](0.0, 0.0, 0.0, 0.0, 0.0);
+    float masks[5] = float[5](0.0, 0.0, 0.0, 0.0, 0.0);
+    float breaks[5] = float[5](0.0, 0.0, 0.0, 0.0, 0.0);
+    vec3 normals[5] = vec3[5](vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0));
     // The middle of the cross was read already (in main); the four arms are read here.
     ids[0] = centreId;
     raws[0] = centreRaw;

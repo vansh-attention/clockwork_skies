@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { Color, type ShaderMaterial } from "three";
 import {
-  createDepthPrepassMaterial, createIllustratedMaterial, illustratedEnvironment, resetIllustratedEnvironment, shadeOf, supportsDepthPrepass,
+  createDepthPrepassMaterial, createIllustratedMaterial, illustratedEnvironment, isDepthPrepassMaterial, resetIllustratedEnvironment, shadeOf,
+  supportsDepthPrepass,
 } from "./material";
 import { createGradeLut, IllustratedComposer } from "./IllustratedComposer";
 
@@ -134,6 +135,24 @@ describe("cheaper pixels", () => {
     // Only the character branch still breaks lines in the material itself.
     expect(scenery.fragmentShader.match(/lineMask \*= lineBreak\(/g)).toHaveLength(1);
     expect(scenery.fragmentShader).toContain("lineMask *= lineBreak(vBindPosition");
+  });
+
+  it("places each piece of a batched mesh by its own matrix (a copy of the island elsewhere), normals included", () => {
+    const shader = scenery.vertexShader;
+    expect(shader).toContain("#include <batching_pars_vertex>");
+    expect(shader).toContain("#include <batching_vertex>");
+    // Applied before the instance and model matrices, to positions and normals alike, as three's own shaders do.
+    const batching = shader.indexOf("localPosition = batchingMatrix * localPosition;");
+    expect(batching).toBeGreaterThan(-1);
+    expect(shader.indexOf("objectNormal = bm * objectNormal;")).toBeLessThan(batching);
+    expect(batching).toBeLessThan(shader.indexOf("localPosition = instanceMatrix * localPosition;"));
+    // The depth prepass runs the same code, so a placed piece lands on the very same depth in both passes.
+    const prepass = createDepthPrepassMaterial();
+    expect(prepass.vertexShader).toBe(shader);
+    expect(isDepthPrepassMaterial(prepass)).toBe(true);
+    expect(isDepthPrepassMaterial(scenery)).toBe(false);
+    expect(isDepthPrepassMaterial(null)).toBe(false);
+    prepass.dispose();
   });
 
   it("looks up the sun's shadow only on surfaces that face it, with lookups a branch may skip", () => {

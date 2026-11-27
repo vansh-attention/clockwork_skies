@@ -160,6 +160,7 @@ const SHADOW_TAPS = Array.from({ length: 5 }, (_, index) => {
 
 const vertexShader = /* glsl */ `
   #include <common>
+  #include <batching_pars_vertex>
   #include <skinning_pars_vertex>
   #ifdef ILLUSTRATED_WORLD
     #include <shadowmap_pars_vertex>
@@ -185,6 +186,7 @@ const vertexShader = /* glsl */ `
   #endif
 
   void main() {
+    #include <batching_vertex>
     vUv = uv;
     vIdShift = idShift;
     vBindPosition = position;
@@ -197,6 +199,14 @@ const vertexShader = /* glsl */ `
     vec3 transformed = vec3(position);
     #include <skinning_vertex>
     vec4 localPosition = vec4(transformed, 1.0);
+    #ifdef USE_BATCHING
+      // A batched mesh places each of its pieces with its own matrix (a chunk of town, or the same chunk on a copy of
+      // the island elsewhere in the sea): normals as for instancing below.
+      mat3 bm = mat3(batchingMatrix);
+      objectNormal /= vec3(dot(bm[0], bm[0]), dot(bm[1], bm[1]), dot(bm[2], bm[2]));
+      objectNormal = bm * objectNormal;
+      localPosition = batchingMatrix * localPosition;
+    #endif
     #ifdef USE_INSTANCING
       // As three does: undo each axis's squared scale first, so squashed instances keep true normals.
       mat3 im = mat3(instanceMatrix);
@@ -701,7 +711,13 @@ export function createDepthPrepassMaterial(): ShaderMaterial {
   const defaults = material.defaultAttributeValues as Record<string, number[]>;
   defaults.sway = [0];
   defaults.idShift = [0];
+  material.userData.depthPrepass = true;
   return material;
+}
+
+/** Whether `material` is the depth prepass's (so an object about to be drawn knows it is only laying down depth). */
+export function isDepthPrepassMaterial(material: unknown): boolean {
+  return (material as { userData?: { depthPrepass?: unknown } } | null)?.userData?.depthPrepass === true;
 }
 
 const SHARED_WORLD_UNIFORMS = [

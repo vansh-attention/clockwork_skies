@@ -4,7 +4,7 @@ import { createHillTownWalkWorld, type WalkWorld } from "../courier/walkWorld";
 import { DISTRICTS } from "./districts";
 import { bearingOf, createCityLayout, polarToXZ, STREET, TERRACES, type CityLayout, type Landmark } from "./layout";
 import { seededSequence, type MaterialSource } from "./kit";
-import { animateFigureExpression, createFigure, createFigureMaterial, createFigurePose, poseFigure, type Figure, type FigureLook, type FigurePose } from "../courier/figure";
+import { animateFigureExpression, cloneFigure, createFigure, createFigureMaterial, createFigurePose, poseFigure, type Figure, type FigureLook, type FigurePose } from "../courier/figure";
 import { createHumanGait, humanPose, updateHumanGait, type HumanGait } from "../courier/humanGait";
 import { landmarkPoint } from "./londonSolids";
 import { nearestOnPolyline, type LondonPlan } from "./londonPlan";
@@ -51,6 +51,16 @@ export type BuiltResidents = {
    * figure's bone texture.
    */
   dispose(): void;
+  /**
+   * The same people again for a copy of the island: same faces, clothes and walks, drawn from the same geometry (only
+   * their skeletons are new). Its update, blocks and positions are in the island's own frame.
+   */
+  replicate(): BuiltResidents;
+  /**
+   * The same, a few people at a time: each call of the returned step copies up to `perStep` more people, and the call
+   * that copies the last returns the finished set (null until then). Loading spreads the copying over several frames.
+   */
+  replicateGradually(perStep: number): () => BuiltResidents | null;
 };
 
 /** Residents further than this from the camera are hidden and not animated (deep in the haze, a few pixels tall). */
@@ -304,12 +314,13 @@ export function residentLook(agent: ResidentAgent, index: number): FigureLook {
   return {
     scale: agent.scale * 0.97,
     build: identity.gender === "woman" ? 0.82 + random() * 0.08 : 0.87 + random() * 0.09,
-    head: identity.age === "young" ? 1.12 : identity.age === "older" ? 1.04 : 1.08,
-    face: "anime", iris: pick(["#514638", "#5f594c", "#68523e", "#454a43"]),
+    // The player's kind of head: large and round on a short neck, with her kind of face.
+    head: identity.age === "young" ? 1.2 : identity.age === "older" ? 1.12 : 1.15,
+    face: "block", iris: pick(["#514638", "#5f594c", "#68523e", "#454a43"]),
     expression: identity.age === "older" ? "calm" : index % 3 === 0 ? "bright" : "gentle", age: identity.age,
     skin: pick(SKINS), hair: identity.age === "older" ? pick(["#514b47", "#62594f", "#4e4a48"]) : pick(HAIRS),
     // The shared layered style starts at a medium jaw/nape shag; vary its wispy length without long curtains.
-    hairStyle: "layered", hairLength: identity.gender === "woman" ? 1.1 + random() * 0.3 : 1 + random() * 0.3, fringe: true,
+    hairStyle: "choppy", hairLength: identity.gender === "woman" ? 0.95 + random() * 0.5 : 0.65 + random() * 0.4, fringe: true, hairSeed: index,
     limbs: 0.75 + random() * 0.11, hands: 0.74 + random() * 0.08,
     garment: identity.garment, fit: 1.03 + random() * 0.09, longTop: true, trouserFit: 1.04 + random() * 0.08,
     jacket, trim: identity.garment === "cardigan" ? "#3d3937" : ribbing,
@@ -323,19 +334,31 @@ const FIGURE_BOUNDS = new THREE.Sphere(new THREE.Vector3(0, 1.9, 0), 2.7);
 
 export function buildResidents(_palette: MaterialSource, layout: CityLayout = createCityLayout(), seed = 0x10d0): BuiltResidents {
   const agents = createResidentAgents(layout, seed);
-  const group = new THREE.Group();
-  group.name = "London residents";
-  group.userData.cosmetic = true;
-  group.userData.interactive = false;
   const material = createFigureMaterial();
   // Each resident stands on the ground drawn where they are (a road is higher than the paving beside it), so feet
   // never sink into a road or a kerb as a route crosses them.
   const world = createHillTownWalkWorld(layout);
-  const people = agents.map((agent, index) => {
+  const figures = agents.map((agent, index) => {
     const look = residentLook(agent, index);
     const figure: Figure = createFigure(look, material);
-    figure.group.name = agent.id;
     figure.group.userData = { ...residentIdentity(agent, index), hairStyle: look.hairStyle, skin: look.skin, jacket: look.jacket };
+    return figure;
+  });
+  return residentsOf(agents, figures, world);
+}
+
+/**
+ * One island's townsfolk, walking their routes: the people `figures` (in `agents` order) on the ground of `world`.
+ * `posed`: put everyone in their first pose now (a copy made while out of sight waits for its first update instead).
+ */
+function residentsOf(agents: readonly ResidentAgent[], figures: readonly Figure[], world: WalkWorld, posed = true): BuiltResidents {
+  const group = new THREE.Group();
+  group.name = "London residents";
+  group.userData.cosmetic = true;
+  group.userData.interactive = false;
+  const people = agents.map((agent, index) => {
+    const figure = figures[index]!;
+    figure.group.name = agent.id;
     figure.mesh.boundingSphere = FIGURE_BOUNDS.clone();
     figure.mesh.frustumCulled = true;
     group.add(figure.group);
@@ -394,7 +417,7 @@ export function buildResidents(_palette: MaterialSource, layout: CityLayout = cr
       animateFigureExpression(figure, t, reduced, agent.phase);
     }
   }
-  update(0, false);
+  if (posed) update(0, false);
   function blocks(x: number, z: number, radius: number): boolean {
     for (const person of people) {
       if (!person.figure.group.visible || !Number.isFinite(person.x)) continue;
@@ -407,6 +430,15 @@ export function buildResidents(_palette: MaterialSource, layout: CityLayout = cr
     group, agents, update, blocks,
     dispose() {
       for (const person of people) person.figure.mesh.skeleton.dispose();
+    },
+    replicate: () => residentsOf(agents, figures.map(cloneFigure), world, false),
+    replicateGradually: (perStep) => {
+      const copies: Figure[] = [];
+      const each = Math.max(1, Math.floor(perStep));
+      return () => {
+        for (let i = 0; i < each && copies.length < figures.length; i += 1) copies.push(cloneFigure(figures[copies.length]!));
+        return copies.length === figures.length ? residentsOf(agents, copies, world, false) : null;
+      };
     },
   };
 }

@@ -31,7 +31,8 @@
     "test:e2e:space": "playwright test -c playwright.space.config.ts",
     "bench:space": "node tools/space-benchmark.mjs",
     "build:space": "npm run build:packages && npm run build -w @clockwork/client",
-    "preview:space": "npm exec -w @clockwork/client -- vite preview --host 127.0.0.1 --strictPort"
+    "preview:space": "npm exec -w @clockwork/client -- vite preview --host 127.0.0.1 --strictPort",
+    "bench:islands": "node tools/islands-benchmark.mjs"
   },
   "engines": {
     "node": ">=24.0.0"

@@ -117,6 +117,9 @@ export type CourierControllerOptions = {
   /** Wall-clock milliseconds; default Date.now. Task timing (tick presses) uses this clock. */
   now?: () => number;
   reducedMotion?: () => boolean;
+  /** Called when she leaves the ground on a jump, and when she comes back down (for sound). */
+  onJump?: () => void;
+  onLand?: () => void;
 };
 
 const SPAWN_RADIUS = 50;
@@ -533,6 +536,9 @@ export class CourierController {
   }
 
   get mode(): CourierMode { return this.currentMode; }
+
+  /** Whether she is on foot and off the ground (mid-jump). */
+  get airborne(): boolean { return this.currentMode === "walk" && !this.walker.grounded; }
 
   /** The island the courier is on (while flying: the island it took off from). */
   get island(): IslandId { return this.currentIsland; }
@@ -1002,7 +1008,11 @@ export class CourierController {
       jump: this.jumpBuffer > 0,
     }, dt, this.stepWorld());
     this.jumpBuffer = result.jumped ? 0 : Math.max(0, this.jumpBuffer - dt);
-    if (result.landed) this.puff(Math.min(DUST.landing, DUST.most - this.dust.alive), DUST.landingRadius);
+    if (result.jumped) this.options.onJump?.();
+    if (result.landed) {
+      this.puff(Math.min(DUST.landing, DUST.most - this.dust.alive), DUST.landingRadius);
+      this.options.onLand?.();
+    }
     this.runner.update("walk", this.worldWalker());
     const pressedAt = live?.takeInteract() ?? null;
     if (pressedAt === null) return;

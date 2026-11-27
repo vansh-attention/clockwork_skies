@@ -24,6 +24,12 @@ export type BuiltAmbient = {
   chimneys: readonly THREE.Vector3[];
   /** `time` in seconds. Reduced motion holds a still frame. */
   update(time: number, reduced: boolean): void;
+  /**
+   * The island's own life again (grass, pennants and chimney smoke) for a copy of the island: the same geometry,
+   * materials and grass placements, nothing rebuilt or uploaded. Place the group where the copy is; it sways and
+   * smokes with the original. The birds stay with the original.
+   */
+  replicate(): THREE.Group;
 };
 
 const GRASS_TARGET = 1500;
@@ -242,5 +248,20 @@ export function buildAmbient(palette: MaterialSource, world: WalkWorld, layout: 
   }
 
   update(0, false);
-  return { group, grass, pennants, birds, smoke, chimneys, update };
+  const replicate = () => {
+    const copy = new THREE.Group();
+    copy.name = "Ambient life (copy)";
+    const tufts = new THREE.InstancedMesh(grass.geometry, grass.material, grass.count);
+    // The very same placements (one buffer on the graphics card for every copy).
+    tufts.instanceMatrix = grass.instanceMatrix;
+    tufts.boundingSphere = grass.boundingSphere?.clone() ?? null;
+    tufts.name = grass.name;
+    tufts.receiveShadow = grass.receiveShadow;
+    tufts.castShadow = grass.castShadow;
+    const flags = pennants.clone();
+    const plumes = smoke.mesh.clone();
+    copy.add(tufts, flags, plumes);
+    return copy;
+  };
+  return { group, grass, pennants, birds, smoke, chimneys, update, replicate };
 }

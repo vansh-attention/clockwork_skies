@@ -35,6 +35,14 @@ export const INK = "#2e333d";
 export const SKY_LIGHT = new THREE.Color(0.003, 0.0095, 0.019);
 export const GROUND_LIGHT = new THREE.Color(0.0038, 0.0034, 0.003);
 
+/**
+ * How far away the fog hides all but `left` of a surface (squared-exponential fog: 1 - exp(-(density * d)^2)). Beyond
+ * it small parts cannot be told apart: 551 units in the street look, 3,229 in the town look.
+ */
+export function fogOutDistance(density: number, left = 0.03): number {
+  return density > 0 && left > 0 && left < 1 ? Math.sqrt(-Math.log(left)) / density : Infinity;
+}
+
 /** How quickly the look follows the camera between street and town, per second. */
 export const ATMOSPHERE_RATE = 1.6;
 
