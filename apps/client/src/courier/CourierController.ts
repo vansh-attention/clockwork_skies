@@ -18,7 +18,7 @@ import {
   createHomeWalkWorld, createLanternfallCameraWorld, createLanternfallWalkWorld, gateCrossed, launchRelease, launcherBox, skyWorld,
   type Gate, type Pad,
 } from "./outpost";
-import { createSkyPlane, stepSkyPlane, type FlightInput, type SkyPlane } from "./skyFlight";
+import { createSkyPlane, stepSkyPlane, type FlightInput, type SkyPlane, type SkyWorld } from "./skyFlight";
 import {
   LANDING_SPEED, TASKS, TaskRunner,
   type Anchor, type AnchorId, type CourierMode, type IslandId, type StepKind, type TaskEvent, type TaskDef, type TaskSnapshot, type TaskStep,
@@ -30,10 +30,15 @@ import { createDust, type Dust } from "./dust";
 import { FOLLOW, FollowCamera, attachFollowInput, type FollowProbe, type FollowSubject } from "./followCamera";
 import { createHillTownWalkWorld, type WalkWorld } from "./walkWorld";
 import { ROUTE, RouteFollower, findRoute, nearestStandable, warmRouteGrid, type Point } from "./walkTo";
+import type { CourierFlight, CourierStory, CourierTakeoff } from "./story";
 
 /**
  * The walking half of the courier controller: it owns the courier model, the task beacon, the follow camera and the
  * task runner, and feeds them from keyboard input. In fly mode it also owns the plane, the flight input and the chase camera.
+ *
+ * A story told on the island (story.ts) reaches it as two optional objects: `story` is told where she walks and flies
+ * and is asked what E does; `flight` says where a plane is moored and what sky it flies in. With neither, nothing here
+ * behaves any differently.
  */
 
 export type WalkKeys = {
@@ -131,6 +136,17 @@ export type CourierControllerOptions = {
   /** Called when she leaves the ground on a jump, and when she comes back down (for sound). */
   onJump?: () => void;
   onLand?: () => void;
+  /**
+   * A story told on the island (story.ts). With one, the old three-task round is not run: each walking step is told to
+   * the story, E is the story's to answer ("board" takes off when a `flight` is given), the old prompts are never
+   * shown, and while it holds her she stands and listens.
+   */
+  story?: CourierStory;
+  /**
+   * A moored plane and the sky it flies in (story.ts). With one, the pad, the sky and (if supplied) the plane are the
+   * flight's own, there are no landing gates, and `moor()` is the way back to the quay.
+   */
+  flight?: CourierFlight;
 };
 
 const SPAWN_RADIUS = 50;
@@ -166,6 +182,22 @@ const MARK = { inner: 0.55, outer: 0.9, lift: 0.06, in: 0.15, out: 0.25 } as con
 const STUCK = { seconds: 0.75, progress: 0.25, tries: 3, window: 32 } as const;
 /** A click that cannot be walked to shows a small × there for `seconds`. */
 const REFUSED = { seconds: 0.6, size: 1.3, bar: 0.22 } as const;
+/** A click on something of the story's walks her up to it; she has arrived, and E is pressed for her, within this of the spot. */
+const ARRIVE_REACH = 1.5;
+
+/**
+ * The dust, the destination ring and the refused-click × are instanced meshes that are never culled, so each cost a
+ * draw call on every frame, even with nothing to show. This hides a mesh while it is empty. It is still drawn once
+ * first (three calls `onAfterRender` when it has been): its shader is then built with the walk's first frame, as it
+ * always was, and never in the middle of a walk at her first puff or click.
+ */
+class DrawnWhenShowing {
+  private drawn = false;
+  constructor(private readonly mesh: THREE.Object3D) {
+    mesh.onAfterRender = () => { this.drawn = true; };
+  }
+  set(showing: boolean): void { this.mesh.visible = showing || !this.drawn; }
+}
 
 /** The × for a refused click: two crossed bars, as two instances of the dust's own material (no shader of its own). */
 function createRefusedMark(palette: MaterialSource): THREE.InstancedMesh {
@@ -211,6 +243,13 @@ const ARC_SECONDS = 1.2;
 const ARC_SECONDS_REDUCED = 0.25;
 const ARC_PITCH = 0.5;
 const PLANE_PAD_LIFT = 1.2;
+/**
+ * A story's take-off (story.ts CourierTakeoff), as shares of its length: she runs along the water until `lift`, and a
+ * camera standing on the bank (`shot`) watches until `meet`, then comes round to meet the chase camera by the end.
+ */
+const TAKEOFF = { lift: 0.35, meet: 0.55 } as const;
+/** 0 to 1 with no speed or acceleration at either end. */
+const smoother = (t: number) => { const u = Math.min(1, Math.max(0, t)); return u * u * u * (u * (u * 6 - 15) + 10); };
 const NEAR_PAD = 10;
 /**
  * How far inward of the pad the courier steps off after landing: far enough that the follow camera, settling about
@@ -455,7 +494,23 @@ function describeEvent(event: TaskEvent): Candidate | null {
 // --- controller -------------------------------------------------------------------------------------------------
 
 type Pose = { x: number; y: number; z: number; yaw: number; pitch: number; bank: number };
-type LaunchArc = { pad: Pad; release: Readonly<Vec3>; elapsed: number; duration: number };
+/**
+ * `before` is `elapsed` as it was before the latest fixed step (the drawn frame lies between the two). `takeoff` is a
+ * story's own take-off; null is the spring launch.
+ */
+type LaunchArc = { pad: Pad; release: Readonly<Vec3>; elapsed: number; before: number; duration: number; takeoff: CourierTakeoff | null };
+
+/**
+ * Where a story's take-off hands over to free flight: `run` ahead of the pad along its yaw and `rise` above where the
+ * plane rides at its mooring.
+ */
+function takeoffRelease(pad: Pad, takeoff: CourierTakeoff): Vec3 {
+  return {
+    x: pad.position.x + Math.sin(pad.yaw) * takeoff.run,
+    y: pad.position.y + PLANE_PAD_LIFT + takeoff.rise,
+    z: pad.position.z - Math.cos(pad.yaw) * takeoff.run,
+  };
+}
 
 function copyPose(target: Pose, source: Readonly<Pose>): void {
   target.x = source.x;
@@ -496,8 +551,20 @@ export class CourierController {
   private readonly courier: CourierModel;
   private readonly beacon: THREE.Group;
   private readonly plane: { group: THREE.Group; propeller: THREE.Group };
+  /** False when the flight supplied the plane: its maker names it, sets its shadows and disposes it. */
+  private readonly ownPlane: boolean;
   private readonly latch: FlightInputLike;
-  private readonly sky = skyWorld();
+  private readonly sky: SkyWorld;
+  /** The story being told and its flight (story.ts); null without one, and then nothing below differs from before. */
+  private readonly story: CourierStory | null;
+  private readonly flight: CourierFlight | null;
+  /** An E press and a jump asked for by interact() and jump() (an on-screen button, a tap): read once by the next walking step, as the keys are. */
+  private queuedInteract: number | null = null;
+  private queuedJump = false;
+  /** The spot (island-local) of something of the story's that a click is walking her to: E is pressed for her on arriving. */
+  private arriving: Point | null = null;
+  /** The flight controls as the story's `steer` last bent them; null when nothing bends them. */
+  private steered: Readonly<FlightInput> | null = null;
   private ownKeys: DomWalkKeys | null = null;
   private feedback: Feedback | null = null;
   private feedbackUntil = 0;
@@ -553,6 +620,10 @@ export class CourierController {
   private readonly raycaster = new THREE.Raycaster();
   /** Puffs kicked up by landings and brisk steps (world coordinates). */
   private readonly dust: Dust;
+  /** The dust, the ring and the × are only drawn while they have something to show (see DrawnWhenShowing). */
+  private readonly dustDrawn: DrawnWhenShowing;
+  private readonly markDrawn: DrawnWhenShowing;
+  private readonly refusedDrawn: DrawnWhenShowing;
   /** Time towards the next step puff, the tries so far (every other one puffs) and the foot of the last one (±1). */
   private dustClock = 0;
   private dustTries = 0;
@@ -577,10 +648,18 @@ export class CourierController {
   private readonly chaseTarget = new THREE.Vector3();
   private readonly chaseLook = new THREE.Vector3();
   private readonly chaseLookShown = new THREE.Vector3();
+  /** Where the chase camera would be while a take-off is watched from the bank instead (see chaseCamera). */
+  private readonly chaseEye = new THREE.Vector3();
   private chaseYaw = 0;
   private chaseTurn = 0;
+  /** The roll the chase camera last took from the plane's bank (it eases out while a story holds the camera). */
+  private chaseRoll = 0;
   /** Set when the chase camera takes over (launch, gate teleport): its smoothing starts from the current pose. */
   private chaseFresh = true;
+  /** A story held the camera on the last flying frame (its `cameraHold`); when it lets go the view cuts back behind the plane. */
+  private chaseHeld = false;
+  /** The last flying frame was a take-off watched from the bank (its `shot`), with the chase camera flown unseen as `chaseEye`. */
+  private chaseWatched = false;
 
   constructor(private readonly options: CourierControllerOptions) {
     // Free walking can safely catch up a 200 ms frame through fixed collision steps; ordinary hitches must not
@@ -588,6 +667,9 @@ export class CourierController {
     this.clock = new FixedClock(options.freeRoam ? 12 : undefined);
     this.now = options.now ?? Date.now;
     this.reducedMotion = options.reducedMotion ?? (() => false);
+    this.story = options.story ?? null;
+    this.flight = options.flight ?? null;
+    this.sky = this.flight ? this.flight.sky : skyWorld();
     const layout = options.layout ?? (options.freeRoam ? createCityLayout() : createHillTownLayout());
     this.homeWorld = options.walkWorld ?? (options.freeRoam ? createHillTownWalkWorld(layout) : createHomeWalkWorld());
     this.walkWorld = this.homeWorld;
@@ -603,15 +685,23 @@ export class CourierController {
     this.dust = createDust(options.palette);
     this.mark = createRouteMark(options.palette);
     this.refused = createRefusedMark(options.palette);
-    this.plane = createPlaneModel("cream-copper", "world");
-    this.plane.group.name = "courierPlane";
-    this.plane.group.rotation.order = "YXZ";
+    this.dustDrawn = new DrawnWhenShowing(this.dust.mesh);
+    this.markDrawn = new DrawnWhenShowing(this.mark);
+    this.refusedDrawn = new DrawnWhenShowing(this.refused);
+    // A plane the flight supplies is flown as it comes: its name, its shadow flags and its disposal are its maker's.
+    const supplied = this.flight?.plane;
+    this.ownPlane = !supplied;
+    this.plane = supplied ?? createPlaneModel("cream-copper", "world");
+    if (this.ownPlane) {
+      this.plane.group.name = "courierPlane";
+      this.plane.group.rotation.order = "YXZ";
+    }
     this.baseFov = options.camera.fov;
     this.baseNear = options.camera.near;
     this.latch = options.flightInput ?? (options.canvas ? new FlightInputLatch(options.canvas) : NO_FLIGHT_INPUT);
     this.courier.group.visible = false;
     this.beacon.visible = false;
-    for (const root of [this.courier.group, this.beacon, this.plane.group]) enableShadows(root);
+    for (const root of this.ownPlane ? [this.courier.group, this.beacon, this.plane.group] : [this.courier.group, this.beacon]) enableShadows(root);
   }
 
   get mode(): CourierMode { return this.currentMode; }
@@ -621,9 +711,14 @@ export class CourierController {
     return warmRouteGrid(this.homeWorld, budgetMs);
   }
 
-  /** What start() adds to the world on foot: her figure and her dust. Their shaders can be compiled before she is first drawn. */
+  /**
+   * What start() adds to the world on foot: her figure and her dust, and a flight's moored plane. Their shaders can be
+   * compiled before she is first drawn.
+   */
   walkObjects(): THREE.Object3D[] {
-    return [this.courier.group, this.dust.mesh, this.mark, this.refused];
+    const objects: THREE.Object3D[] = [this.courier.group, this.dust.mesh, this.mark, this.refused];
+    if (this.flight) objects.push(this.plane.group);
+    return objects;
   }
 
   /** Whether she is on foot and off the ground (mid-jump). */
@@ -641,6 +736,8 @@ export class CourierController {
     this.runner.reset(this.now());
     this.options.world.add(this.courier.group, this.dust.mesh, this.mark, this.refused);
     if (!this.options.freeRoam) this.options.world.add(this.beacon, this.plane.group);
+    // Free roam has no plane of its own; a flight's is moored in the world while she walks.
+    else if (this.flight) this.options.world.add(this.plane.group);
 
     if (!this.options.keys && !this.ownKeys && typeof window !== "undefined") {
       this.ownKeys = new DomWalkKeys(this.now);
@@ -651,10 +748,12 @@ export class CourierController {
     this.skyPlane = null;
     this.arc = null;
     this.turningBack = false;
+    this.steered = null;
+    this.chaseHeld = false;
     this.debounced.clear();
     this.latch.disable();
     this.setIsland("home");
-    this.parkPlane(HOME_PAD);
+    this.parkPlane(this.flight ? this.flight.pad : HOME_PAD);
     const camera = this.options.camera;
     if (camera.near !== FOLLOW.near) {
       camera.near = FOLLOW.near;
@@ -701,7 +800,13 @@ export class CourierController {
     this.ownKeys?.setSuspended(suspended);
     if (suspended) { this.drainInteract(); this.cancelRoute(); this.pointerJump = false; }
     // A frozen flight is drawn exactly where it stopped, from this frame on.
-    if (suspended && this.currentMode === "fly") copyPose(this.prevFlight, this.flightPose());
+    if (suspended && this.currentMode === "fly") this.freezeFlight();
+  }
+
+  /** Nothing is moving (the flight is suspended): the plane, and the view of any take-off, are drawn as of the last step. */
+  private freezeFlight(): void {
+    copyPose(this.prevFlight, this.flightPose());
+    if (this.arc) this.arc.before = this.arc.elapsed;
   }
 
   /**
@@ -733,6 +838,8 @@ export class CourierController {
       this.easeFov(FOLLOW.fov, animationDt);
     } else {
       this.poseFlight();
+      // A × she left on the quay fades as it would have, rather than standing there for the whole of a story's flight.
+      if (this.flight) this.showRefused(animationDt);
       this.chaseCamera(animationDt);
     }
     this.spinPropeller(animationDt);
@@ -742,6 +849,44 @@ export class CourierController {
     } else {
       this.dust.update(animationDt);
     }
+    this.dustDrawn.set(this.dust.alive > 0);
+    this.markDrawn.set(this.markShow > 0);
+    this.refusedDrawn.set(this.refusedAt.left > 0);
+  }
+
+  /**
+   * E, from somewhere other than the keyboard (an on-screen button, a tap on a conversation): the next walking step
+   * reads it exactly as it reads the key, with `atMs` (on the controller's clock) as the time of the press. Like the
+   * key, it is ignored while suspended or flying, and only the oldest unread press is kept.
+   */
+  interact(atMs: number = this.now()): void {
+    if (!this.started || this.suspended || this.currentMode !== "walk") return;
+    if (this.queuedInteract === null) this.queuedInteract = Number.isFinite(atMs) ? atMs : this.now();
+  }
+
+  /** Space, from somewhere other than the keyboard (an on-screen button): the next walking step reads it exactly as the key. */
+  jump(): void {
+    if (!this.started || this.suspended || this.currentMode !== "walk") return;
+    this.queuedJump = true;
+  }
+
+  /**
+   * Bring a story's flight home: the plane is put back at its mooring (the flight's pad) and she stands on the quay
+   * (the flight's `ashore` spot) on foot, the follow camera flown in behind her (cut straight there under reduced
+   * motion). Does nothing without a flight, or when she is already walking.
+   */
+  moor(): void {
+    const flight = this.flight;
+    if (!flight || !this.started || this.currentMode !== "fly") return;
+    this.skyPlane = null;
+    this.arc = null;
+    this.turningBack = false;
+    this.steered = null;
+    this.chaseHeld = false;
+    this.latch.disable();
+    this.setIsland(flight.pad.island);
+    this.parkPlane(flight.pad);
+    this.enterWalk(flight.ashore, flight.ashore.heading, FOLLOW.landingSwoopSeconds);
   }
 
   /** Her frame as drawn, for the debug motion probe (see CourierProbe). Allocates nothing. */
@@ -795,6 +940,8 @@ export class CourierController {
   }
 
   private promptFor(task: TaskSnapshot): string | null {
+    // A story shows its own prompts: the old round's and the pad's are never offered.
+    if (this.story) return null;
     if (task.prompt === null && this.currentMode === "walk" && this.nearPad()) {
       return this.currentIsland === "home" ? "E · Fly to Lanternfall" : "E · Fly home";
     }
@@ -806,6 +953,8 @@ export class CourierController {
    * anchor radius) when the target is on this island. Flying (finishing any launch arc first): see teleportToGate.
    */
   teleportToObjective(): void {
+    // The old round is not run under a story, and a flight has no landing gates: there is no objective of theirs to go to.
+    if (this.story || (this.flight && this.currentMode === "fly")) return;
     if (this.currentMode === "fly") {
       this.teleportToGate(this.targetGate().island);
       return;
@@ -837,7 +986,8 @@ export class CourierController {
    * with a low throttle, so the next fixed steps cross the gate. Finishes any launch arc first.
    */
   teleportToGate(island: IslandId): void {
-    if (this.currentMode !== "fly") return;
+    // (A story's flight has no gates.)
+    if (this.currentMode !== "fly" || this.flight) return;
     this.finishArc();
     const plane = this.skyPlane;
     if (!plane) return;
@@ -853,7 +1003,7 @@ export class CourierController {
     plane.bumpCooldown = 0;
     // A jump, not a flight: draw it (and put the chase camera behind it) at once rather than sweeping across the gap.
     copyPose(this.prevFlight, this.flightPose());
-    this.runner.update("fly", plane.position);
+    this.feedRunner("fly", plane.position);
     this.chaseFresh = true;
     if (this.started) this.chaseCamera(SNAP_DT);
   }
@@ -889,6 +1039,8 @@ export class CourierController {
     this.mark.dispose();
     this.refused.geometry.dispose();
     this.refused.dispose();
+    // A plane the flight supplied is its maker's to dispose (stop() above has taken it out of the world).
+    if (!this.ownPlane) return;
     // The plane's two materials are its own (the town palette's are shared and must never be disposed here).
     const materials = new Set<THREE.Material>();
     this.plane.group.traverse((object) => {
@@ -911,13 +1063,23 @@ export class CourierController {
     this.courier.group.visible = false;
     this.skyPlane = null;
     this.turningBack = false;
-    this.arc = { pad, release: launchRelease(pad), elapsed: 0, duration: this.reducedMotion() ? ARC_SECONDS_REDUCED : ARC_SECONDS };
-    Object.assign(this.pose, { x: pad.position.x, y: pad.position.y + PLANE_PAD_LIFT, z: pad.position.z, yaw: pad.yaw, pitch: ARC_PITCH, bank: 0 });
+    this.steered = null;
+    // A story's take-off starts level and at rest on the water, and is as long as its maker says (it is the scene, so
+    // reduced motion does not shorten it); the spring launch starts nose-up, as it always has.
+    // (One whose numbers cannot be flown, a zero length or a NaN, is passed over for the spring launch.)
+    const given = this.flight?.takeoff;
+    const takeoff = given && given.seconds > 0 && Number.isFinite(given.seconds) && Number.isFinite(given.run) && Number.isFinite(given.rise) ? given : null;
+    this.arc = takeoff
+      ? { pad, release: takeoffRelease(pad, takeoff), elapsed: 0, before: 0, duration: takeoff.seconds, takeoff }
+      : { pad, release: launchRelease(pad), elapsed: 0, before: 0, duration: this.reducedMotion() ? ARC_SECONDS_REDUCED : ARC_SECONDS, takeoff: null };
+    Object.assign(this.pose, { x: pad.position.x, y: pad.position.y + PLANE_PAD_LIFT, z: pad.position.z, yaw: pad.yaw, pitch: takeoff ? 0 : ARC_PITCH, bank: 0 });
     copyPose(this.prevFlight, this.pose);
     this.chaseFresh = true;
+    this.chaseHeld = false;
+    this.chaseWatched = false;
     this.options.controls.enabled = false;
     this.latch.enable();
-    this.runner.update("fly", this.pose);
+    this.feedRunner("fly", this.pose);
   }
 
   /** Stand the courier at island-local (x, z) facing `heading`, show it, and take the camera back (also used after landing). */
@@ -929,7 +1091,7 @@ export class CourierController {
     this.courier.group.visible = true;
     this.snapCourier();
     this.enterWalkCamera(swoopSeconds);
-    this.runner.update("walk", this.worldWalker());
+    this.feedRunner("walk", this.worldWalker());
   }
 
   /** Park the plane on the gate's pad, release the controls, and walk off beside it. */
@@ -995,12 +1157,18 @@ export class CourierController {
   }
 
   private padOf(): Pad {
+    if (this.flight) return this.flight.pad;
     return this.currentIsland === "home" ? HOME_PAD : LANTERNFALL_PAD;
   }
 
   private worldWalker(): Vec3 {
     const offset = this.offset();
     return { x: this.walker.x + offset.x, y: this.walker.y + offset.y, z: this.walker.z + offset.z };
+  }
+
+  /** Tell the old round where she (or the plane) is. Under a story that round is not run, so it is told nothing. */
+  private feedRunner(mode: CourierMode, position: Readonly<Vec3>): void {
+    if (!this.story) this.runner.update(mode, position);
   }
 
   private currentStep(snapshot: TaskSnapshot = this.runner.snapshot(this.now())): TaskStep | undefined {
@@ -1054,7 +1222,8 @@ export class CourierController {
     let target = 0;
     if (this.currentMode === "fly") {
       const throttle = plane ? plane.throttle : 1;
-      const boosting = plane !== null && this.latch.latest().boost && !plane.boostLocked && plane.boost > 0;
+      // (The controls as flown: a story's autopilot may have bent them.)
+      const boosting = plane !== null && (this.steered ?? this.latch.latest()).boost && !plane.boostLocked && plane.boost > 0;
       target = lerp(PROPELLER.idle, PROPELLER.full, throttle) + (boosting ? PROPELLER.boost : 0);
     }
     this.propellerSpin = lerpFPS(this.propellerSpin, target, PROPELLER.k60, dt);
@@ -1093,11 +1262,29 @@ export class CourierController {
   }
 
   private drainInteract(): void {
-    if (this.options.freeRoam) return;
+    // Presses asked for through interact() and jump(), and a click's errand, go stale exactly as the keys' do.
+    this.queuedInteract = null;
+    this.queuedJump = false;
+    this.arriving = null;
+    // Free roam leaves the keys alone here, as it always has. Under a story E and Space mean something wherever she
+    // is, so stale ones are dropped there too (and a key held through a flight does not walk her off the quay).
+    if (this.options.freeRoam && !this.story) return;
     this.options.keys?.takeInteract();
     this.options.keys?.takeJump?.();
     this.ownKeys?.clear();
     this.jumpBuffer = 0;
+  }
+
+  private takeQueuedJump(): boolean {
+    const value = this.queuedJump;
+    this.queuedJump = false;
+    return value;
+  }
+
+  private takeQueuedInteract(): number | null {
+    const value = this.queuedInteract;
+    this.queuedInteract = null;
+    return value;
   }
 
   private allow(key: keyof typeof DEBOUNCE_MS, nowMs: number): boolean {
@@ -1116,16 +1303,29 @@ export class CourierController {
     if (this.currentMode === "fly") {
       // Suspended (the guide is open): freeze the simulation, arc included, so nothing happens behind the dialog.
       // Nothing moved, so the drawn plane must not keep blending between the last two poses either.
-      if (this.suspended) copyPose(this.prevFlight, this.flightPose());
+      if (this.suspended) this.freezeFlight();
       else this.flyStep(dt);
       return;
     }
     const keys = this.options.keys ?? this.ownKeys;
     const live = this.suspended ? null : keys;
     const walker = this.walker;
+    const story = this.story;
+    // A story that holds her (a conversation, a scene card): she stands and listens. No walk intent, no clicked route,
+    // and a jump pressed meanwhile is forgotten rather than kept for when she is let go.
+    const held = story !== null && story.hold;
     this.capturePrevWalk();
-    if (live?.takeJump?.() || this.takePointerJump()) this.jumpBuffer = JUMP_BUFFER_SECONDS;
+    if (live?.takeJump?.() || this.takePointerJump() || this.takeQueuedJump()) this.jumpBuffer = JUMP_BUFFER_SECONDS;
     let forward = live?.forward ?? 0, strafe = live?.strafe ?? 0, cameraYaw = this.cameraYaw;
+    if (held) {
+      forward = 0;
+      strafe = 0;
+      this.jumpBuffer = 0;
+      // (The line above stops at the first press it finds: the others are dropped here.)
+      this.pointerJump = false;
+      this.queuedJump = false;
+      if (this.route) this.cancelRoute();
+    }
     // A route steers her as a world direction (cameraYaw 0: forward is −Z, strafe +X); any movement key takes over.
     if (this.route) {
       if (forward !== 0 || strafe !== 0) this.cancelRoute();
@@ -1136,7 +1336,7 @@ export class CourierController {
       }
     }
     const result = stepWalker(walker, {
-      forward, strafe, run: live?.run ?? false, cameraYaw, jump: this.jumpBuffer > 0, slip: SLIP_ROUND,
+      forward, strafe, run: held ? false : live?.run ?? false, cameraYaw, jump: this.jumpBuffer > 0, slip: SLIP_ROUND,
     }, dt, this.stepWorld());
     if (this.route) this.watchRoute(dt);
     this.jumpBuffer = result.jumped ? 0 : Math.max(0, this.jumpBuffer - dt);
@@ -1145,13 +1345,43 @@ export class CourierController {
       this.puff(Math.min(DUST.landing, DUST.most - this.dust.alive), DUST.landingRadius);
       this.options.onLand?.();
     }
+    if (story) {
+      // The story is told nothing, and E is not read, while the walk is suspended (a dialog is open over it).
+      if (!this.suspended) this.tellStory(story, result.landed, dt);
+      return;
+    }
     this.runner.update("walk", this.worldWalker());
-    const pressedAt = live?.takeInteract() ?? null;
+    const pressedAt = this.suspended ? null : keys?.takeInteract() ?? this.takeQueuedInteract();
     if (pressedAt === null) return;
     const events = this.runner.interact(pressedAt);
     // Nothing for the task to do here: E beside the pad is a free flight.
     if (events.length === 0 && this.nearPad()) this.enterFly();
     else this.apply(events);
+  }
+
+  /**
+   * One walking step, told to the story: where she now is (island-local), then E if it was pressed. The old round is
+   * told nothing. A click that was walking her up to something of the story's presses E for her as she arrives.
+   */
+  private tellStory(story: CourierStory, landed: boolean, dt: number): void {
+    const walker = this.walker;
+    const nowMs = this.now();
+    story.walk({ x: walker.x, y: walker.y, z: walker.z, speed: walker.speed, grounded: walker.grounded, landed, dt, nowMs });
+    // The story may have moved her or sent her up from inside its own step: this one is then over.
+    if (this.currentMode !== "walk") return;
+    const arriving = this.arriving;
+    if (arriving && Math.hypot(arriving.x - walker.x, arriving.z - walker.z) <= ARRIVE_REACH) {
+      this.arriving = null;
+      if (this.queuedInteract === null) this.queuedInteract = nowMs;
+    }
+    // The key's press and one asked for (a button, a tap, the arrival above) in the same step are one press, not two:
+    // the second would read a conversation on by a line nobody asked for.
+    const keys = this.options.keys ?? this.ownKeys;
+    const keyed = keys?.takeInteract() ?? null;
+    const asked = this.takeQueuedInteract();
+    const pressedAt = keyed ?? asked;
+    if (pressedAt === null) return;
+    if (story.interact(pressedAt) === "board" && this.flight) this.enterFly();
   }
 
   private flyStep(dt: number): void {
@@ -1165,9 +1395,21 @@ export class CourierController {
     this.previous.x = plane.position.x;
     this.previous.y = plane.position.y;
     this.previous.z = plane.position.z;
+    const story = this.story;
+    if (this.flight) {
+      // A story's flight: its own sky, no landing gates and nothing said about bumps or turning back. The story may
+      // bend the controls first (a gentle autopilot), and is told where the plane has got to afterwards.
+      const nowMs = this.now();
+      const controls = this.latch.latest();
+      this.steered = story?.steer ? story.steer(plane, controls, nowMs) : null;
+      this.turningBack = stepSkyPlane(plane, this.steered ?? controls, dt, this.sky).turningBack;
+      this.feedRunner("fly", plane.position);
+      story?.fly({ x: plane.position.x, y: plane.position.y, z: plane.position.z, speed: plane.speed, free: true, dt, nowMs });
+      return;
+    }
     const step = stepSkyPlane(plane, this.latch.latest(), dt, this.sky);
     this.turningBack = step.turningBack;
-    this.runner.update("fly", plane.position);
+    this.feedRunner("fly", plane.position);
     const nowMs = this.now();
     for (const gate of GATES) {
       if (!gateCrossed(gate, this.previous, plane.position)) continue;
@@ -1179,11 +1421,17 @@ export class CourierController {
 
   /** The scripted spring launch: no physics, just a curve from the pad to the release point. */
   private stepArc(arc: LaunchArc, dt: number): void {
+    arc.before = arc.elapsed;
     arc.elapsed += dt;
     const done = arc.elapsed >= arc.duration - 1e-9;
     const t = done ? 1 : arc.elapsed / arc.duration;
+    if (arc.takeoff) {
+      this.stepTakeoff(arc, arc.takeoff, t, done, dt);
+      return;
+    }
     const { release } = arc;
     const from = arc.pad.position;
+    const before = this.flight ? { x: this.pose.x, y: this.pose.y, z: this.pose.z } : null;
     const rise = 1 - (1 - t) ** 3; // rises quickly ...
     const run = t; // ... at a constant horizontal speed (60 units in 1.2 s = cruise speed) into the hand-over
     this.pose.x = from.x + (release.x - from.x) * run;
@@ -1193,7 +1441,40 @@ export class CourierController {
     this.pose.pitch = ARC_PITCH * (1 - t);
     this.pose.bank = 0;
     if (done) this.finishArc();
-    else this.runner.update("fly", this.pose);
+    else this.feedRunner("fly", this.pose);
+    // A flight with no take-off of its own keeps the spring launch; its story is still told every step of it.
+    if (before && dt > 0) this.tellArc(Math.hypot(this.pose.x - before.x, this.pose.y - before.y, this.pose.z - before.z) / dt, dt);
+  }
+
+  /**
+   * A story's take-off (CourierTakeoff): from rest at the mooring she runs `run` units along the pad's yaw, as
+   * run × t², and climbs `rise` on a smooth step that keeps her on the water until TAKEOFF.lift. Her nose follows the
+   * path (never steeper than the spring launch's ARC_PITCH, and closing on that limit gently rather than hitting it),
+   * so it comes up as she lifts and is level again at the hand-over, where she is doing 2 × run / seconds (the maker
+   * picks `run` to make that the cruise speed free flight starts at).
+   */
+  private stepTakeoff(arc: LaunchArc, takeoff: CourierTakeoff, t: number, done: boolean, dt: number): void {
+    const from = arc.pad.position;
+    const yaw = arc.pad.yaw;
+    const along = takeoff.run * t * t;
+    const u = Math.min(1, Math.max(0, (t - TAKEOFF.lift) / (1 - TAKEOFF.lift)));
+    this.pose.x = from.x + Math.sin(yaw) * along;
+    this.pose.y = from.y + PLANE_PAD_LIFT + takeoff.rise * smoother(u);
+    this.pose.z = from.z - Math.cos(yaw) * along;
+    // Speed along the water and upward (units a second): the derivatives of the two curves above.
+    const forward = (2 * takeoff.run * t) / arc.duration;
+    const upward = (takeoff.rise * 30 * u * u * (1 - u) * (1 - u)) / ((1 - TAKEOFF.lift) * arc.duration);
+    this.pose.yaw = yaw;
+    this.pose.pitch = ARC_PITCH * Math.tanh(Math.atan2(upward, Math.abs(forward)) / ARC_PITCH);
+    this.pose.bank = 0;
+    if (done) this.finishArc();
+    else this.feedRunner("fly", this.pose);
+    this.tellArc(Math.hypot(forward, upward), dt);
+  }
+
+  /** Tell the story one step of a scripted take-off (`free` false): the plane is where the arc has put it. */
+  private tellArc(speed: number, dt: number): void {
+    this.story?.fly({ x: this.pose.x, y: this.pose.y, z: this.pose.z, speed, free: false, dt, nowMs: this.now() });
   }
 
   /** Ends the launch arc at once: the plane appears at the release point at cruise speed. */
@@ -1202,7 +1483,7 @@ export class CourierController {
     if (!arc) return;
     this.arc = null;
     this.skyPlane = createSkyPlane({ ...arc.release }, arc.pad.yaw);
-    this.runner.update("fly", this.skyPlane.position);
+    this.feedRunner("fly", this.skyPlane.position);
   }
 
   private crossGate(gate: Gate, speed: number, nowMs: number): void {
@@ -1283,7 +1564,8 @@ export class CourierController {
       landingSpeed: LANDING_SPEED,
       tooFast: speed > LANDING_SPEED,
       pointerLocked: typeof document !== "undefined" && canvas !== undefined && document.pointerLockElement === canvas,
-      turningBack: this.turningBack,
+      // A story's sky turns her back without a word (its edge is a quiet backstop, not a wall to be told about).
+      turningBack: this.flight ? false : this.turningBack,
     };
   }
 
@@ -1421,7 +1703,8 @@ export class CourierController {
   }
 
   private updateBeacon(task: TaskSnapshot): void {
-    if (this.options.freeRoam) { this.beacon.visible = false; this.plane.group.visible = false; return; }
+    // Free roam has no beacon and no plane of its own; a flight's plane is always shown (moored, or flown).
+    if (this.options.freeRoam) { this.beacon.visible = false; this.plane.group.visible = this.flight !== null; return; }
     const target = task.done ? null : task.targetPosition;
     this.beacon.visible = target !== null;
     if (!target) return;
@@ -1460,10 +1743,20 @@ export class CourierController {
    * ground, a house front, a roof, a tree's crown: the camera world's own test); that spot moves to the nearest ground
    * she can stand on (a click on the river finds the quay). The sky, the sea past the island, or a spot under her feet
    * do nothing.
+   *
+   * With a story: while it holds her the click is E and no walk (it reads the conversation on); otherwise the story is
+   * first asked whether the click was on something of its own (`aim`), and if so she walks up to that and E is pressed
+   * for her on arriving. True when she sets off on a walk.
    */
   walkToScreen(clientX: number, clientY: number): boolean {
     const canvas = this.options.canvas;
-    if (!this.started || this.currentMode !== "walk" || this.suspended || !canvas) return false;
+    if (!this.started || this.currentMode !== "walk" || this.suspended) return false;
+    const story = this.story;
+    if (story?.hold) {
+      this.interact();
+      return false;
+    }
+    if (!canvas) return false;
     const rect = canvas.getBoundingClientRect();
     if (!(rect.width > 0) || !(rect.height > 0)) return false;
     const pointer = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
@@ -1472,6 +1765,11 @@ export class CourierController {
     const offset = this.offset();
     const reach = 600;
     const from = { x: origin.x - offset.x, y: origin.y - offset.y, z: origin.z - offset.z };
+    if (story?.aim) {
+      // The ray as the story's places are laid out: island-local (an island's offset moves it without turning it).
+      const aimed = story.aim(from, { x: direction.x, y: direction.y, z: direction.z });
+      if (aimed && Number.isFinite(aimed.x) && Number.isFinite(aimed.z)) return this.walkToStory(aimed);
+    }
     const to = { x: from.x + direction.x * reach, y: from.y + direction.y * reach, z: from.z + direction.z * reach };
     const sight = this.currentIsland === "home" ? this.homeCameraWorld : this.lanternfallCameraWorld;
     const clear = sight ? sight.clearFraction(from, to, 0) : 1;
@@ -1534,7 +1832,27 @@ export class CourierController {
     if (!this.started || this.currentMode !== "walk" || !Number.isFinite(x) || !Number.isFinite(z)) return false;
     if (Math.hypot(x - this.walker.x, z - this.walker.z) < ROUTE.minDistance) return false;
     this.routeReplans = 0;
+    // A new place to go replaces whatever of the story's she was walking up to.
+    this.arriving = null;
     return this.planRoute({ x, z });
+  }
+
+  /**
+   * A click on something of the story's (its `aim` answered with this island-local spot): walk her up to it and press
+   * E for her as she arrives, or at once when she is already there. True when she sets off.
+   */
+  private walkToStory(spot: Point): boolean {
+    if (Math.hypot(spot.x - this.walker.x, spot.z - this.walker.z) <= ARRIVE_REACH) {
+      this.interact();
+      return false;
+    }
+    if (this.walkTo(spot.x, spot.z)) {
+      this.arriving = { x: spot.x, z: spot.z };
+      return true;
+    }
+    // No way there from here: the same brief × as for any ground she cannot reach.
+    this.refuse(spot.x, spot.z);
+    return false;
   }
 
   private planRoute(goal: Point, busy?: (x: number, z: number) => boolean): boolean {
@@ -1576,6 +1894,8 @@ export class CourierController {
   private cancelRoute(now = false): void {
     this.route = null;
     this.routeGoal = null;
+    // (She is no longer on her way to anything of the story's either.)
+    this.arriving = null;
     if (now) { this.markShow = 0; this.mark.setMatrixAt(0, this.markMatrix.makeScale(0, 0, 0)); this.mark.instanceMatrix.needsUpdate = true; }
   }
 
@@ -1627,12 +1947,46 @@ export class CourierController {
     return subject;
   }
 
-  /** Flight camera: eases to behind and above the plane and looks ahead of it. The orbit controls are off and not updated. */
+  /**
+   * Flight camera: eases to behind and above the plane and looks ahead of it. The orbit controls are off and not updated.
+   *
+   * A story's flight adds three things, none of them without one:
+   * - its take-off may be watched from a fixed spot on the bank (the take-off's `shot`), the view coming round to the
+   *   chase camera over the last part of the run;
+   * - the camera is kept at or above the flight's `cameraFloor`;
+   * - while the story holds the camera (`cameraHold`) it stops where it is and only turns to watch the plane go.
+   */
   private chaseCamera(dt: number): void {
     const { camera } = this.options;
     const pose = this.renderedFlight();
     const reduced = this.reducedMotion();
     const k = (k60: number) => (reduced ? 1 : easeFactor(k60, dt));
+    const floor = this.flight?.cameraFloor;
+    if (this.story?.cameraHold) {
+      // The look eases from where the chase camera was looking (ahead of the plane) onto the plane itself, and the
+      // roll taken from its bank eases out, so stopping is not a jolt.
+      this.chaseHeld = true;
+      this.chaseLook.set(pose.x, pose.y, pose.z);
+      if (this.chaseFresh) this.chaseLookShown.copy(this.chaseLook);
+      else this.chaseLookShown.lerp(this.chaseLook, k(CHASE.lookK60));
+      this.chaseFresh = false;
+      this.chaseYaw = pose.yaw;
+      this.chaseTurn = 0;
+      this.chaseRoll = reduced ? 0 : lerp(this.chaseRoll, 0, k(CHASE.k60));
+      if (floor !== undefined && camera.position.y < floor) camera.position.y = floor;
+      camera.lookAt(this.chaseLookShown);
+      if (this.chaseRoll !== 0) camera.rotateZ(this.chaseRoll);
+      camera.updateMatrixWorld(true);
+      this.easeChaseFov(dt);
+      return;
+    }
+    // Let go by the story: straight back behind the plane. It may be a long way off by now, and easing there would
+    // sweep the view across the whole sea.
+    const cut = this.chaseHeld;
+    if (cut) {
+      this.chaseHeld = false;
+      this.chaseFresh = true;
+    }
     if (this.chaseFresh) {
       this.chaseYaw = pose.yaw;
       this.chaseTurn = 0;
@@ -1642,9 +1996,21 @@ export class CourierController {
     const fy = Math.sin(pose.pitch);
     const fz = -Math.cos(pose.yaw) * cosPitch;
     this.chaseTarget.set(pose.x - fx * CHASE.back, pose.y - fy * CHASE.back + CHASE.up, pose.z - fz * CHASE.back);
-    camera.position.x = lerp(camera.position.x, this.chaseTarget.x, k(CHASE.k60));
-    camera.position.y = lerp(camera.position.y, this.chaseTarget.y, k(CHASE.upK60));
-    camera.position.z = lerp(camera.position.z, this.chaseTarget.z, k(CHASE.k60));
+    // A take-off watched from the bank: the chase camera is flown unseen meanwhile (as `chaseEye`, starting where it
+    // wants to be), so the view has somewhere to come round to and takes over from it without a jump.
+    const arc = this.arc;
+    const shot = arc?.takeoff?.shot ?? null;
+    // The hand-over: the view had all but reached that unseen camera, and is exactly it from here on.
+    if (this.chaseWatched && !shot && !cut && !reduced) camera.position.copy(this.chaseEye);
+    this.chaseWatched = shot !== null;
+    const eye = shot ? this.chaseEye : camera.position;
+    if (cut || (shot && this.chaseFresh)) eye.copy(this.chaseTarget);
+    else {
+      eye.x = lerp(eye.x, this.chaseTarget.x, k(CHASE.k60));
+      eye.y = lerp(eye.y, this.chaseTarget.y, k(CHASE.upK60));
+      eye.z = lerp(eye.z, this.chaseTarget.z, k(CHASE.k60));
+    }
+    if (floor !== undefined && eye.y < floor) eye.y = floor;
     // Lead into turns: look a little toward the side the plane is turning to.
     const yawRate = dt > 0 ? shortestAngle(this.chaseYaw, pose.yaw) / dt : 0;
     this.chaseYaw = pose.yaw;
@@ -1660,11 +2026,27 @@ export class CourierController {
     if (this.chaseFresh) this.chaseLookShown.copy(this.chaseLook);
     else this.chaseLookShown.lerp(this.chaseLook, k(CHASE.lookK60));
     this.chaseFresh = false;
-    camera.lookAt(this.chaseLookShown);
+    if (shot && arc) {
+      // From the bank she is watched herself until TAKEOFF.meet; from there the view and what it looks at come round
+      // to the chase camera's, and are the chase camera's by the hand-over. Reduced motion stays on the bank to the
+      // end, and the chase camera (which then never eases) takes over as a cut.
+      const t = lerp(arc.before, arc.elapsed, this.alpha) / arc.duration;
+      const meet = reduced ? 0 : smoother((t - TAKEOFF.meet) / (1 - TAKEOFF.meet));
+      camera.position.set(lerp(shot.x, eye.x, meet), lerp(shot.y, eye.y, meet), lerp(shot.z, eye.z, meet));
+      const look = this.chaseLookShown;
+      camera.lookAt(this.scratch.set(lerp(pose.x, look.x, meet), lerp(pose.y, look.y, meet), lerp(pose.z, look.z, meet)));
+    } else {
+      camera.lookAt(this.chaseLookShown);
+    }
     // Roll a little with the plane (lookAt resets the roll every frame, and the walk camera's lookAt clears it).
-    if (!this.reducedMotion()) camera.rotateZ(-pose.bank * PLANE_BANK_SCALE * CHASE_ROLL);
+    this.chaseRoll = -pose.bank * PLANE_BANK_SCALE * CHASE_ROLL;
+    if (!this.reducedMotion()) camera.rotateZ(this.chaseRoll);
     camera.updateMatrixWorld(true);
-    // Speed past cruise widens the view.
+    this.easeChaseFov(dt);
+  }
+
+  /** Speed past cruise widens the flying view. */
+  private easeChaseFov(dt: number): void {
     const speed = this.skyPlane?.speed ?? MATCH_RULES.aircraft.cruiseSpeed;
     const rush = fit(speed, MATCH_RULES.aircraft.cruiseSpeed, MATCH_RULES.aircraft.maxSpeed, 0, 1);
     this.easeFov(FOLLOW.fov + (this.reducedMotion() ? 0 : FOV_KICK * rush), dt);
@@ -1685,7 +2067,7 @@ export class CourierController {
     walker.moving = false;
     walker.acc = 0;
     this.groundWalker(walker);
-    this.runner.update("walk", this.worldWalker());
+    this.feedRunner("walk", this.worldWalker());
     if (this.started) {
       this.snapCourier();
       this.follow.jumpTo(this.followSubject());

@@ -12,8 +12,19 @@ import type { GroundKind, Heard, SoundMix, ZoneId } from "./soundscape";
  * stays silent.
  */
 
-/** The short sounds: camera moves, the courier's hop, and the interface. */
-export type OneShot = "whoosh" | "zoomIn" | "zoomOut" | "jump" | "land" | "hover" | "click" | "paperOpen" | "paperClose" | "arrive" | "select";
+/**
+ * The short sounds: camera moves, the courier's hop, the interface, and the story's own.
+ * - chime: a step of an errand is done. beatTick: the bell rope's beat. bellPull: one pull on it, on the beat.
+ * - quarters: the bells' answer across the island. engine: the mail plane's engine catching. farewell: the last bells.
+ */
+export type OneShot = "whoosh" | "zoomIn" | "zoomOut" | "jump" | "land" | "hover" | "click" | "paperOpen" | "paperClose" | "arrive" | "select"
+  | "chime" | "beatTick" | "bellPull" | "quarters" | "engine" | "farewell";
+/**
+ * What a story told on the island asks of two of its sounds (setStory).
+ * - band: false keeps the bandstand's waltz silent wherever the listener stands; true plays it as ever.
+ * - bells: true lets the bells be heard from anywhere, gently; false leaves them to their own places.
+ */
+export type StorySound = { band: boolean; bells: boolean };
 export type PetVoice = { id: string; species: "cat" | "dog"; heard: Heard };
 /** What one frame sounds like: the continuous levels and the pets within earshot. */
 export type SoundFrame = { mix: SoundMix; pets: readonly PetVoice[] };
@@ -36,6 +47,8 @@ const BUS: Readonly<Record<BusId, number>> = { ambience: 0.5, effects: 0.9, musi
 /** The least seconds between two plays of the same short sound. */
 const GAP: Readonly<Record<OneShot, number>> = {
   whoosh: 0.4, zoomIn: 0.25, zoomOut: 0.25, jump: 0.1, land: 0.1, hover: 0.06, click: 0.05, paperOpen: 0.2, paperClose: 0.2, arrive: 1, select: 0.15,
+  // The story's: the three long ones cannot start again on top of themselves.
+  chime: 0.15, beatTick: 0.1, bellPull: 0.25, quarters: 4, engine: 6, farewell: 6,
 };
 /** Beds ease to a new level over about three of these (seconds). */
 const BED_EASE = 0.35;
@@ -55,6 +68,36 @@ const BAND_BASS = [43, 43, 48, 50, 48, 43, 50, 43].map(hz);
 const BAND_BEAT = 0.44;
 /** Notes are handed to the sound card this far ahead, so a slow frame never makes the music stumble. */
 const AHEAD = 0.4;
+
+/** A bell's voice, as [pitch against the strike note, share of the level, seconds to die away] for each overtone. */
+type BellVoice = readonly (readonly [ratio: number, amount: number, decay: number])[];
+/** A bell across the town: the strike note and the brighter, sooner-dying overtones above it. */
+const FAR_BELL: BellVoice = [[1, 1, 3.2], [2, 0.6, 2.2], [2.76, 0.35, 1.6], [4.07, 0.2, 1.1], [5.4, 0.12, 0.7]];
+/**
+ * The same bell from beside its rope: a hum an octave under the strike note and a minor third within it, both slow to
+ * die, and much less of the bright top. That is what makes it nearer and warmer.
+ */
+const NEAR_BELL: BellVoice = [[0.5, 0.45, 4], [1, 1, 3.4], [1.2, 0.3, 2.4], [2, 0.5, 2], [2.76, 0.18, 1.2], [4.07, 0.08, 0.7]];
+/** The bell on the rope: the G below middle C, the lowest of the far bells' three notes. */
+const ROPE_BELL = hz(55);
+/**
+ * The bells' answer when the quarters are rung: the island's own four notes, B E D A in the waltz's key of G. Up a
+ * fourth, down a step, then up a fifth and left hanging on the note above home. It is nobody else's chime: the
+ * Westminster quarters ring the first, second, third and fifth notes of a scale, and these four are not those notes
+ * in any key, so no order of them can be one of the Westminster changes.
+ */
+const QUARTERS = [59, 64, 62, 69].map(hz);
+const QUARTERS_BEAT = 0.9;
+/** The farewell takes up the note the quarters were left on and comes home by two falling fifths: A, D, G. */
+const FAREWELL = [69, 62, 55].map(hz);
+const FAREWELL_BEAT = 1.6;
+/** With `bells` asked for by the story, the bells' bed is at least this loud wherever the listener is. */
+const STORY_BELLS = 0.4;
+/**
+ * The mail plane's engine, in seconds from the first cough: when it catches, is running, has settled, thins, is gone.
+ * `hum` is its note at the first three of those: firing too slowly to be a note at all, then up, then down a little.
+ */
+const ENGINE = { catches: 1, runs: 1.8, settles: 3.1, thins: 4.6, gone: 6.2, hum: { catches: 22, runs: 84, settles: 66 } } as const;
 
 /** A small seeded generator, so the island's variation is the same from one visit to the next. */
 function seeded(seed: number): () => number {
@@ -101,6 +144,8 @@ export class IslandAudio {
   private nextBandBeat = 0;
   private bandStep = 0;
   private petNext = new Map<string, number>();
+  /** What a story asks of the band and the bells; null when no story is being told. */
+  private story: StorySound | null = null;
 
   constructor(options: IslandAudioOptions = {}) {
     this.muted = options.muted ?? false;
@@ -155,6 +200,17 @@ export class IslandAudio {
     this.fade(visible ? MASTER.show : MASTER.hide);
   }
 
+  /**
+   * A story's say over the band and the bells (StorySound), from the next update() on; each eases in or out as a bed
+   * does. `null`, which is how the island starts, leaves both exactly as they are without a story. Like the mute and
+   * the volume, it is kept through dispose().
+   */
+  setStory(state: StorySound | null): void {
+    // A band given its music back begins the waltz at its first bar, not where it was when the pages blew away.
+    if (this.story && !this.story.band && (!state || state.band)) this.bandStep = 0;
+    this.story = state ? { band: state.band, bells: state.bells } : null;
+  }
+
   /** Once a frame: move every bed toward its level and hand the sound card the next birds, bells and notes. */
   update(frame: SoundFrame): void {
     const context = this.context;
@@ -170,14 +226,19 @@ export class IslandAudio {
     // Nothing can be heard: leave the beds where they are and schedule nothing.
     if (this.muted || !this.visible) return;
     const { mix } = frame;
-    for (const id of BEDS) this.setBed(id, mix[id], now);
+    // A story's say (setStory): a band without its music is silent wherever she stands, and the bells, once she has
+    // rung them, carry to wherever she is. With no story both are the frame's own levels, untouched.
+    const story = this.story;
+    const bandGain = story && !story.band ? 0 : mix.band.gain;
+    const bellsLevel = story?.bells ? Math.max(mix.bells, STORY_BELLS) : mix.bells;
+    for (const id of BEDS) this.setBed(id, id === "bells" ? bellsLevel : mix[id], now);
     if (this.music && Math.abs(mix.music - this.musicLevel) >= LEVEL_STEP) {
       this.musicLevel = mix.music;
       this.music.gain.setTargetAtTime(mix.music, now, BED_EASE);
     }
-    if (this.band && Math.abs(mix.band.gain - this.bandLevel) >= LEVEL_STEP) {
-      this.bandLevel = mix.band.gain;
-      this.band.gain.setTargetAtTime(mix.band.gain, now, BED_EASE);
+    if (this.band && Math.abs(bandGain - this.bandLevel) >= LEVEL_STEP) {
+      this.bandLevel = bandGain;
+      this.band.gain.setTargetAtTime(bandGain, now, BED_EASE);
     }
     this.bandPan?.pan.setTargetAtTime(mix.band.pan, now, 0.1);
 
@@ -190,12 +251,12 @@ export class IslandAudio {
       this.chirp(air, now + 0.03, 0.05);
       this.nextFarBird = now + 5 + this.random() * 11;
     }
-    if (bells && mix.bells > 0.03 && now >= this.nextBell) {
+    if (bells && bellsLevel > 0.03 && now >= this.nextBell) {
       this.bell(bells, now + 0.03);
       this.nextBell = now + 12 + this.random() * 14;
     }
     if (mix.music > 0.01) this.scheduleMusic(now);
-    if (mix.band.gain > 0.01) this.scheduleBand(now);
+    if (bandGain > 0.01) this.scheduleBand(now);
     for (const pet of frame.pets) {
       if (pet.heard.gain <= 0.02) continue;
       const due = this.petNext.get(pet.id);
@@ -463,9 +524,78 @@ export class IslandAudio {
   /** A far bell: a strike and its slower-dying overtones. */
   private bell(out: AudioNode, at: number): void {
     const pitch = [196, 220, 261.63][Math.floor(this.random() * 3)] ?? 220;
-    for (const [ratio, amount, decay] of [[1, 1, 3.2], [2, 0.6, 2.2], [2.76, 0.35, 1.6], [4.07, 0.2, 1.1], [5.4, 0.12, 0.7]] as const) {
-      this.tone(out, at, { from: pitch * ratio, attack: 0.005, decay, level: 0.12 * amount });
+    this.strike(out, at, pitch, FAR_BELL, 0.12);
+  }
+
+  /** One stroke of a bell with the voice `voice` on the strike note `pitch`. `ring` stretches how long it takes to die away. */
+  private strike(out: AudioNode, at: number, pitch: number, voice: BellVoice, level: number, ring = 1): void {
+    for (const [ratio, amount, decay] of voice) {
+      this.tone(out, at, { from: pitch * ratio, attack: 0.005, decay: decay * ring, level: level * amount });
     }
+  }
+
+  /** The bells in their bed keep quiet until `until`, so that none of them strikes across a phrase rung on purpose. */
+  private restBells(until: number): void {
+    if (this.nextBell < until) this.nextBell = until;
+  }
+
+  /**
+   * The mail plane's small engine (ENGINE): two coughs, then it catches, runs up, settles to a hum and thins away.
+   * The hum is a low sawtooth with the top taken off and a rounder note an octave over it, gliding up as the engine
+   * gathers itself and back down a little as it settles; a slow throb keeps it uneven, and a breath of noise is the
+   * airscrew's wind. Slow enough at the catch to be heard as separate beats, it runs together into a hum.
+   */
+  private engine(out: AudioNode, at: number): void {
+    const context = this.context!;
+    for (const [after, level] of [[0, 0.07], [0.45, 0.09]] as const) {
+      this.tone(out, at + after, { type: "sawtooth", from: 62, to: 36, attack: 0.01, decay: 0.16, level });
+      this.burst(out, at + after, { type: "lowpass", from: 520, to: 220, attack: 0.01, decay: 0.14, level: level * 0.8 });
+    }
+    const catches = at + ENGINE.catches, runs = at + ENGINE.runs, settles = at + ENGINE.settles, thins = at + ENGINE.thins, gone = at + ENGINE.gone;
+    const level = context.createGain();
+    level.gain.setValueAtTime(SILENT, catches);
+    level.gain.linearRampToValueAtTime(0.085, runs);
+    level.gain.linearRampToValueAtTime(0.055, settles);
+    level.gain.setValueAtTime(0.055, thins);
+    level.gain.exponentialRampToValueAtTime(SILENT, gone);
+    level.connect(out);
+    // The throb sits before the level, so the level alone decides when the engine has gone.
+    const throb = context.createGain();
+    throb.gain.value = 0.85;
+    throb.connect(level);
+    const depth = context.createGain();
+    depth.gain.value = 0.15;
+    depth.connect(throb.gain);
+    const top = context.createBiquadFilter();
+    top.type = "lowpass"; top.Q.value = 0.8;
+    top.frequency.setValueAtTime(170, catches);
+    top.frequency.exponentialRampToValueAtTime(460, runs);
+    top.frequency.exponentialRampToValueAtTime(340, settles);
+    top.connect(throb);
+    const body = context.createGain();
+    body.gain.value = 0.4;
+    body.connect(throb);
+    const wind = context.createBiquadFilter();
+    wind.type = "bandpass"; wind.frequency.value = 520; wind.Q.value = 0.7;
+    const windLevel = context.createGain();
+    windLevel.gain.value = 0.3;
+    wind.connect(windLevel).connect(throb);
+
+    const hum = context.createOscillator(), round = context.createOscillator(), wobble = context.createOscillator();
+    const air = context.createBufferSource();
+    hum.type = "sawtooth"; round.type = "triangle"; wobble.frequency.value = 6.5;
+    for (const [source, octave] of [[hum, 1], [round, 2]] as const) {
+      source.frequency.setValueAtTime(ENGINE.hum.catches * octave, catches);
+      source.frequency.exponentialRampToValueAtTime(ENGINE.hum.runs * octave, runs);
+      source.frequency.exponentialRampToValueAtTime(ENGINE.hum.settles * octave, settles);
+    }
+    air.buffer = this.noise; air.loop = true;
+    hum.connect(top); round.connect(body); wobble.connect(depth); air.connect(wind);
+    const parts: AudioNode[] = [hum, round, wobble, air, top, body, wind, windLevel, depth, throb, level];
+    hum.onended = () => { for (const part of parts) part.disconnect(); };
+    for (const source of [hum, round, wobble]) { source.start(catches); source.stop(gone + 0.05); }
+    air.start(catches, this.random() * 3);
+    air.stop(gone + 0.05);
   }
 
   /** The wandering music: a few plucked notes over one held chord, then a long quiet. */
@@ -597,6 +727,39 @@ export class IslandAudio {
       case "select":
         this.tone(ui, at, { from: hz(81), attack: 0.004, decay: 0.5, level: 0.08 });
         this.tone(ui, at + 0.09, { from: hz(88), attack: 0.004, decay: 0.6, level: 0.07 });
+        break;
+      case "chime":
+        // A small brass chime, two bars struck one after the other: up a fourth, on to the waltz's home note. Each is
+        // a round note with a struck bar's two overtones over it, which are what make it metal and not a whistle.
+        for (const [after, note, decay] of [[0, 86, 0.24], [0.11, 91, 0.3]] as const) {
+          this.tone(ui, at + after, { type: "triangle", from: hz(note), attack: 0.003, decay, level: 0.085 });
+          this.tone(ui, at + after, { from: hz(note) * 2.76, attack: 0.002, decay: decay * 0.4, level: 0.022 });
+          this.tone(ui, at + after, { from: hz(note) * 5.4, attack: 0.001, decay: 0.05, level: 0.008 });
+        }
+        break;
+      case "beatTick":
+        // A soft wooden tick: a knock that drops as it dies, the hollow of the wood under it, and the tap itself.
+        this.tone(effects, at, { type: "triangle", from: 880, to: 620, attack: 0.001, decay: 0.045, level: 0.11 });
+        this.tone(effects, at, { from: 330, to: 250, attack: 0.001, decay: 0.03, level: 0.05 });
+        this.burst(effects, at, { type: "bandpass", from: 2100, q: 2.2, attack: 0.001, decay: 0.014, level: 0.05 });
+        break;
+      case "bellPull":
+        // One pull: the bell from beside its rope, and the soft knock of the clapper on it.
+        this.strike(effects, at, ROPE_BELL, NEAR_BELL, 0.13);
+        this.burst(effects, at, { type: "lowpass", from: 650, attack: 0.002, decay: 0.05, level: 0.05 });
+        break;
+      case "quarters":
+        // The bells across the town answer with their own four notes, each ringing into the next, the last the longest.
+        QUARTERS.forEach((pitch, i) => this.strike(effects, at + i * QUARTERS_BEAT, pitch, FAR_BELL, 0.1, i === QUARTERS.length - 1 ? 1.3 : 1));
+        this.restBells(at + QUARTERS.length * QUARTERS_BEAT + 4);
+        break;
+      case "engine":
+        this.engine(effects, at);
+        break;
+      case "farewell":
+        // Three slow notes coming home in the warm voice, the last left to ring on.
+        FAREWELL.forEach((pitch, i) => this.strike(effects, at + i * FAREWELL_BEAT, pitch, NEAR_BELL, 0.11, i === FAREWELL.length - 1 ? 1.4 : 1));
+        this.restBells(at + FAREWELL.length * FAREWELL_BEAT + 5);
         break;
     }
   }

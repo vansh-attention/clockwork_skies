@@ -3,6 +3,8 @@ import { MATCH_RULES } from "@clockwork/shared";
 import type { CityMode } from "../city/CityScene";
 import type { CourierHud as CourierHudData } from "./CourierController";
 import { TASKS, TICK_HITS_NEEDED } from "./tasks";
+import type { ErrandHudLink } from "../errands/types";
+import { ErrandHud } from "../errands/ui/ErrandHud";
 import "./courier.css";
 
 export type CourierHudProps = {
@@ -17,7 +19,21 @@ export type CourierHudProps = {
   onMap?: () => void;
   onRestart: () => void;
   onLookAround: () => void;
+  /**
+   * The ten errands (free roam only). With it the walk screen draws the errands, the header tells the story's time
+   * and whether she is on foot or in the air, and the hint line names the keys for each. Without it the screen is
+   * exactly the plain walk.
+   */
+  errands?: ErrandHudLink;
 };
+
+/**
+ * The hint line while the errands are on. In the air it names the keys the flight controls really read
+ * (InputController, behind FlightInputLatch: the mouse aims, W and S are the throttle, A and D bank, Space boosts,
+ * and Esc frees a captured mouse).
+ */
+export const ERRAND_WALK_HINT = "CLICK OR WASD WALK · SHIFT RUN · SPACE JUMP · E ACT · DRAG LOOK · SCROLL ZOOM";
+export const ERRAND_FLY_HINT = "MOUSE STEER · W/S THROTTLE · A/D BANK · SPACE BOOST · ESC FREES MOUSE";
 
 /** Milliseconds as m:ss (minutes are not capped). Bad input reads as 0:00. */
 export function formatElapsed(ms: number): string {
@@ -66,22 +82,30 @@ export function splitPrompt(prompt: string): { key: string | null; action: strin
  */
 export const keepTownFocus = (event: { preventDefault(): void }): void => event.preventDefault();
 
-export function CourierHud({ hud, time, guideOpen = false, onGuide, mapOpen = false, onMap, onRestart, onLookAround, roam = false }: CourierHudProps) {
+export function CourierHud({ hud, time, guideOpen = false, onGuide, mapOpen = false, onMap, onRestart, onLookAround, roam = false, errands }: CourierHudProps) {
   const { task, marker, feedback } = hud;
   const againRef = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (!roam && task.done) againRef.current?.focus(); }, [task.done, roam]);
-  if (roam) return <>
-    <header className="flight-header city-header courier-header">
-      <div className="wordmark"><span className="mark" aria-hidden="true">L</span><strong>LITTLE ISLANDS</strong></div>
-      <div className="phase"><span>ON FOOT</span><b>{time}</b></div>
-      <div className="header-actions">
-        {onMap && <button onMouseDown={keepTownFocus} onClick={onMap} aria-expanded={mapOpen}>MAP</button>}
-        <button onMouseDown={keepTownFocus} onClick={onGuide} aria-expanded={guideOpen}>GUIDE</button>
-      </div>
-    </header>
-    <button className="island-map-button" onMouseDown={keepTownFocus} onClick={onLookAround}>VIEW THE ISLAND ↗</button>
-    <div className="courier-hint">CLICK OR WASD WALK · SHIFT RUN · SPACE JUMP · DRAG LOOK · SCROLL ZOOM</div>
-  </>;
+  if (roam) {
+    // Only the errands can take her into the air from the plain walk.
+    const flying = !!errands && hud.mode === "fly";
+    return <>
+      <header className="flight-header city-header courier-header">
+        <div className="wordmark"><span className="mark" aria-hidden="true">L</span><strong>LITTLE ISLANDS</strong></div>
+        {/* With the errands the pill tells the story's time (7:40, 1:15, LAST LIGHT), not the wall clock's. */}
+        <div className="phase"><span>{flying ? "IN THE AIR" : "ON FOOT"}</span><b>{errands ? errands.snapshot.clock : time}</b></div>
+        <div className="header-actions">
+          {onMap && <button onMouseDown={keepTownFocus} onClick={onMap} aria-expanded={mapOpen}>MAP</button>}
+          <button onMouseDown={keepTownFocus} onClick={onGuide} aria-expanded={guideOpen}>GUIDE</button>
+        </div>
+      </header>
+      {errands && <ErrandHud {...errands} mode={hud.mode} pointerLocked={hud.flight?.pointerLocked ?? false} />}
+      {!flying && <button className="island-map-button" onMouseDown={keepTownFocus} onClick={onLookAround}>VIEW THE ISLAND ↗</button>}
+      {errands
+        ? <div className="control-hint courier-hint errand-hint">{flying ? ERRAND_FLY_HINT : ERRAND_WALK_HINT}</div>
+        : <div className="courier-hint">CLICK OR WASD WALK · SHIFT RUN · SPACE JUMP · DRAG LOOK · SCROLL ZOOM</div>}
+    </>;
+  }
   const currentKind = TASKS[task.taskIndex]?.steps[task.stepIndex]?.kind;
   const markerX = clampPercent(marker.x);
   const markerY = clampPercent(marker.y);

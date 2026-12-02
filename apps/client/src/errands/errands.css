@@ -1,0 +1,307 @@
+/*
+ * The errands' screen (errands/ui): the chip, the prompt, what is said, the stamp card, the scene card and what is
+ * shown in the air. Paper, ink and copper as city.css has them; nothing here is a new look.
+ *
+ * - Every rule starts with .city-app: styles.css loads after this file and would otherwise win.
+ * - Layers: the screen's furniture 2, cards 3, the stamp card 5 and 6, a scene card 10 (the loading page is 20).
+ * - Only a button, a conversation, the stamp card and a scene card take a click. The town is under everything else,
+ *   and a click on it must still reach it.
+ * - Reduced motion comes two ways, by the system's setting and by the page's own switch (the root's reduced-motion
+ *   class). styles.css stops every animation under both; the last section says what is shown instead.
+ */
+@property --errand-iris{syntax:'<length>';inherits:false;initial-value:0px}
+.city-app{--errand-ease:cubic-bezier(.16,1,.3,1);--errand-cream:#faf3df;--errand-line:#4b5c52;--errand-mute:#435e53;--errand-label:#5d7165}
+.city-app .errand-sheet{position:absolute;width:0;height:0;overflow:hidden}
+.city-app .errand-sr{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+
+/* A stamp: brick-red ink that soaks into whatever paper is under it, a few degrees askew (Stamps.tsx sets --tilt). */
+.city-app .errand-stamp{display:block;width:48px;height:48px;overflow:visible;color:var(--copper);mix-blend-mode:multiply;transform:rotate(var(--tilt,0deg))}
+.city-app .errand-stamp-encore{fill:none;stroke:currentColor;stroke-width:.9}
+
+/* The chip, top-left under the header: the district list's panel, with a head line and the errand beneath it. */
+.city-app .errand-chip{position:absolute;z-index:2;top:97px;left:28px;width:284px;color:var(--ink);background:#f6f0dbed;border:1px solid #4b5c5277;box-shadow:3px 3px 0 #283b3b22}
+.city-app .errand-chip-head{display:flex;align-items:stretch;justify-content:space-between;min-height:33px;border-bottom:1px solid #65786a44}
+.city-app .errand-eyebrow{align-self:center;padding-left:14px;font-size:8px;font-weight:700;letter-spacing:.17em;white-space:nowrap;color:#7d6251}
+.city-app .errand-chip-card{display:flex;align-items:center;gap:7px;margin:0;padding:0 12px;border:0;border-left:1px solid #65786a44;border-radius:0;background:transparent;font-size:8px;letter-spacing:.15em;white-space:nowrap;color:var(--copper);outline-offset:-3px;touch-action:manipulation;transition:background .15s}
+.city-app .errand-chip-card:hover{background:#fff9eab3}
+.city-app .errand-chip-card[aria-expanded=true]{background:#344f48;color:var(--paper)}
+.city-app .errand-chip-body{padding:12px 14px 14px;animation:errand-unfold-down .45s var(--errand-ease) both}
+.city-app .errand-chip h2{margin:0;font-size:22px;font-weight:400;line-height:1.12;letter-spacing:-.025em;text-wrap:balance}
+.city-app .errand-objective{display:flex;align-items:baseline;gap:8px;margin:8px 0 0;font-size:12px;line-height:1.45;color:var(--errand-mute)}
+/* The marker's copper diamond: this is where the arrow is pointing. */
+.city-app .errand-objective::before{content:"";flex:none;width:6px;height:6px;background:var(--copper);transform:translateY(-1px) rotate(45deg)}
+.city-app .errand-count{margin-left:auto;font-weight:700;white-space:nowrap;color:var(--copper);font-variant-numeric:tabular-nums}
+/* The thump: the stamp comes down across the chip, the chip gives under it, and it holds (Chip.tsx: 900 ms in all). */
+.city-app .errand-chip.is-thumping{animation:errand-dip .9s linear both}
+.city-app .errand-chip.is-thumping .errand-objective{font-family:Georgia,'Palatino Linotype',serif;font-size:13px;font-style:italic}
+.city-app .errand-chip-stamp{position:absolute;right:10px;bottom:6px;width:68px;height:68px;pointer-events:none;animation:errand-thump .9s linear both}
+
+/* The off-screen arrow: a paper disc at the screen's edge with a copper dart on it, turned by marker.ts. */
+.city-app .errand-marker{position:absolute;z-index:1;width:0;height:0;pointer-events:none}
+.city-app .errand-marker::before{content:"";position:absolute;left:-17px;top:-17px;width:34px;height:34px;border:1px solid var(--errand-line);border-radius:50%;background:var(--errand-cream);box-shadow:2px 2px 0 #283b3b33}
+.city-app .errand-marker i{position:absolute;left:-8px;top:-10px;width:16px;height:19px;border:0;background:var(--copper);box-shadow:none;filter:none;clip-path:polygon(50% 0,100% 100%,50% 74%,0 100%);transform:none;transform-origin:50% 50%}
+.city-app .errand-marker span{position:absolute;left:0;top:23px;transform:translateX(-50%);padding:2px 7px;border:1px solid #4b5c5255;background:#f6f0dbeb;font-size:10px;font-weight:700;letter-spacing:.1em;white-space:nowrap;color:var(--ink)}
+.city-app .errand-marker.flip span{top:auto;bottom:23px}
+
+/* Top centre: the toast, and under it the opening note. Neither takes a click. */
+.city-app .errand-top{position:absolute;top:84px;left:0;right:0;display:flex;flex-direction:column;align-items:center;gap:12px;padding:0 16px;pointer-events:none}
+.city-app .errand-toast{position:relative;z-index:2;max-width:100%;margin:0;line-height:1;text-align:center}
+.city-app .errand-toast>span{display:inline-flex;align-items:center;gap:10px;padding:8px 16px 8px 13px;background:var(--errand-cream);border:1px solid var(--errand-line);box-shadow:3px 3px 0 #283b3b22;font-size:10px;font-weight:700;letter-spacing:.14em;line-height:1.4;text-transform:uppercase;color:var(--ink);animation:errand-toast 3.6s linear both}
+.city-app .errand-toast>span::before{content:"";flex:none;width:8px;height:8px;border:1.5px solid var(--copper);border-radius:50%}
+.city-app .errand-note{position:relative;z-index:3;width:400px;max-width:100%;margin:0;padding:15px 20px 17px;background:#faf3dff5;border:1px solid var(--errand-line);box-shadow:4px 4px 0 #283b3b33;font-family:Georgia,'Palatino Linotype',serif;font-size:14px;line-height:1.62;color:#2f4844;text-wrap:pretty;animation:errand-unfold .7s var(--errand-ease) .25s both}
+.city-app .errand-note.is-leaving{animation:errand-fold .4s cubic-bezier(.6,0,.3,1) both}
+
+/* Bottom centre, one column: the bell or the wait, what is said, then the prompt (in the air, the letters). */
+.city-app .errand-foot{position:absolute;left:0;right:0;bottom:84px;display:flex;flex-direction:column;align-items:center;gap:12px;padding:0 16px;pointer-events:none}
+
+/* The prompt: what E does, as a button a finger can press. */
+.city-app .errand-prompt{position:relative;z-index:2;display:flex;align-items:center;gap:12px;min-height:46px;max-width:100%;margin:0;padding:7px 20px 7px 9px;border:1px solid var(--errand-line);border-radius:0;background:var(--errand-cream);box-shadow:3px 3px 0 #283b3b33;font-size:12px;font-weight:700;letter-spacing:.035em;white-space:nowrap;color:var(--ink);pointer-events:auto;touch-action:manipulation;transition:background .18s,transform .12s,box-shadow .12s;animation:errand-rise .3s var(--errand-ease) both}
+.city-app .errand-prompt:hover{background:#fffaea}
+.city-app .errand-prompt:active{transform:translate(2px,2px);box-shadow:1px 1px 0 #283b3b33}
+.city-app .errand-prompt kbd,.city-app .errand-talk kbd{display:grid;place-items:center;min-width:28px;height:28px;padding:0 7px;border-bottom:3px solid #24473a;border-radius:2px;background:var(--green);font:700 13px/1 'Trebuchet MS','Gill Sans',sans-serif;letter-spacing:0;color:var(--paper)}
+
+/* What is said. A conversation is the district card made small; a caption is the same card worn thin. */
+.city-app .errand-talk{position:relative;z-index:3;width:480px;max-width:100%;padding:15px 62px 17px 20px;background:#faf3dff7;border:1px solid var(--errand-line);border-left:4px solid var(--copper);box-shadow:4px 4px 0 #283b3b33;color:var(--ink);cursor:pointer;pointer-events:auto;animation:errand-rise .35s var(--errand-ease) both}
+.city-app .errand-talk-who{display:block;margin-bottom:5px;font-size:9px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:var(--copper)}
+.city-app .errand-talk-text{margin:0;font-family:Georgia,'Palatino Linotype',serif;font-size:17px;line-height:1.46;text-wrap:pretty}
+/* The narrator has no name: the rule down the side is ink, not copper, and the line is in italic. */
+.city-app .errand-talk.is-narrator{border-left-color:var(--errand-line)}
+.city-app .errand-talk.is-narrator .errand-talk-text{font-style:italic;color:#2f4844}
+.city-app .errand-talk-more{position:absolute;right:6px;bottom:6px;display:flex;align-items:center;justify-content:center;gap:6px;min-width:48px;min-height:44px;margin:0;padding:0;border:0;border-radius:0;background:transparent;outline-offset:-3px;touch-action:manipulation}
+.city-app .errand-talk-more:hover{background:transparent}
+.city-app .errand-talk kbd{min-width:24px;height:24px;padding:0 6px;font-size:12px}
+.city-app .errand-talk-more i{width:0;height:0;border-block:4px solid transparent;border-left:6px solid var(--copper);animation:errand-nudge .9s ease-in-out infinite alternate}
+.city-app .errand-talk.is-caption{padding:11px 18px 12px 17px;background:#f6f0dbdb;border-color:#4b5c5266;border-left-width:1px;box-shadow:2px 2px 0 #283b3b1a;cursor:default;pointer-events:none;animation:errand-caption 5s linear both}
+.city-app .errand-talk.is-caption .errand-talk-who{color:var(--errand-label)}
+.city-app .errand-talk.is-caption .errand-talk-text{font-size:15px;color:#2f4844}
+
+/* The bell rope swings from a beam; at each beat it stands at one of the two marks, and the tile's edge turns copper. */
+.city-app .errand-bell{position:relative;z-index:2;display:flex;flex-direction:column;align-items:center;gap:9px;width:116px;padding:10px 12px 12px;background:#f6f0dbed;border:1px solid #4b5c5277;box-shadow:3px 3px 0 #283b3b22}
+.city-app .errand-bell.is-on{border-color:var(--copper)}
+.city-app .errand-bell-swing{position:relative;width:90px;height:70px;background:linear-gradient(var(--ink),var(--ink)) top center/30px 2px no-repeat}
+.city-app .errand-bell-swing::before,.city-app .errand-bell-swing::after{content:"";position:absolute;top:56px;width:9px;height:9px;border:1.5px solid #4b5c5288;border-radius:50%}
+.city-app .errand-bell-swing::before{left:calc(50% - 33.5px)}
+.city-app .errand-bell-swing::after{left:calc(50% + 24.5px)}
+.city-app .errand-bell.is-on .errand-bell-swing::before,.city-app .errand-bell.is-on .errand-bell-swing::after{border-color:var(--copper);background:var(--copper)}
+.city-app .errand-bell-rope{position:absolute;left:50%;top:1px;width:2px;height:56px;margin-left:-1px;background:var(--ink);transform-origin:50% 0;will-change:transform}
+.city-app .errand-bell-rope::after{content:"";position:absolute;left:-4px;bottom:-2px;width:10px;height:20px;border-radius:5px;background:var(--green)}
+.city-app .errand-bell.is-on .errand-bell-rope::after{background:var(--copper)}
+.city-app .errand-bell-bar{display:none;width:90px;height:8px;border:1px solid #4b5c5288;overflow:hidden}
+.city-app .errand-bell-bar i{display:block;height:100%;background:#4b5c5299;transform:scaleX(0);transform-origin:0 50%}
+.city-app .errand-bell.is-on .errand-bell-bar i{background:var(--copper)}
+.city-app .errand-bell-pips{display:flex;gap:8px}
+.city-app .errand-bell-pips i{width:10px;height:10px;border:1.5px solid #4b5c5299;border-radius:50%}
+.city-app .errand-bell-pips i.is-hit{border-color:var(--copper);background:var(--copper)}
+
+/* Standing still: a ring that fills over the wait (Linger.tsx sets --wait). */
+.city-app .errand-wait{position:relative;z-index:2;width:58px;height:58px;padding:6px;border:1px solid #4b5c5277;border-radius:50%;background:#f6f0dbed;box-shadow:3px 3px 0 #283b3b22}
+.city-app .errand-ring{display:block;width:100%;height:100%}
+.city-app .errand-ring-track{fill:none;stroke:#4b5c5233;stroke-width:3}
+/* A dash as long as the ring, pushed off its end; the gap after it is longer still, so nothing shows before it starts. */
+.city-app .errand-ring-fill{fill:none;stroke:var(--copper);stroke-width:3;stroke-dasharray:1 2;stroke-dashoffset:1}
+.city-app .errand-wait.is-running .errand-ring-fill{animation:errand-ink var(--wait,5s) linear both}
+/* The postcard: the ring is its postmark, and the horizon is drawn stroke by stroke (--step each, the next from --at). */
+.city-app .errand-wait.has-postcard{z-index:3;width:236px;height:auto;padding:9px;border-color:var(--errand-line);border-radius:0;background:var(--errand-cream);box-shadow:4px 4px 0 #283b3b33;transform:rotate(-1.5deg)}
+.city-app .errand-sketch{display:block;width:100%;height:auto;overflow:visible;fill:none;stroke:var(--ink);stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.city-app .errand-sketch path{stroke-dasharray:1 2;stroke-dashoffset:1}
+.city-app .errand-sketch .is-sun{stroke:var(--copper)}
+.city-app .errand-wait.is-running .errand-sketch path{animation:errand-ink var(--step,.3s) linear var(--at,0s) both}
+.city-app .errand-wait.has-postcard .errand-ring{position:absolute;top:8px;right:8px;width:34px;height:34px}
+/* The engine stops counting under a dialog (the guide, the map, the stamp card): so does the ring. */
+.city-app:has([role=dialog]) .errand-wait *{animation-play-state:paused}
+
+/* In the air: the letters in a strip, the newest laid out above it, and the ways on. */
+.city-app .errand-air{display:flex;flex-direction:column;align-items:center;gap:10px;max-width:100%}
+.city-app .errand-air-strip{position:relative;z-index:2;display:flex;align-items:center;gap:14px;min-height:44px;max-width:100%;padding:4px 5px 4px 14px;background:#f6f0dbed;border:1px solid #4b5c5277;box-shadow:3px 3px 0 #283b3b22;pointer-events:auto}
+.city-app .errand-air-strip>button:first-child{margin-left:-9px}
+.city-app .errand-letters{display:flex;align-items:center;gap:6px;padding-right:2px}
+.city-app .errand-letter{flex:none;width:22px;height:20px;overflow:visible;fill:var(--errand-cream);stroke:var(--ink);stroke-width:1.2;stroke-linecap:round;stroke-linejoin:round}
+.city-app .errand-letter .lines{opacity:0;fill:none;stroke:#4b5c5299;stroke-width:1;transition:opacity .3s .2s}
+.city-app .errand-letter .flap{transform-box:view-box;transform-origin:11px 7px;transition:transform .5s var(--errand-ease)}
+.city-app .errand-letter .seal{fill:var(--copper);stroke:none;transition:transform .5s var(--errand-ease),opacity .4s}
+.city-app .errand-letter.is-open .lines{opacity:1}
+.city-app .errand-letter.is-open .flap{transform:scaleY(-1)}
+.city-app .errand-letter.is-open .seal-a{opacity:0;transform:translate(-3px,3px)}
+.city-app .errand-letter.is-open .seal-b{opacity:0;transform:translate(3px,3px)}
+.city-app .errand-cta{min-height:34px;margin:0;padding:0 16px;border-color:var(--copper);border-radius:0;background:var(--copper);box-shadow:0 3px 0 #7e3429;font-size:11px;letter-spacing:.14em;white-space:nowrap;color:#fff4d8;touch-action:manipulation;transition:background .18s,transform .12s,box-shadow .12s}
+.city-app .errand-cta:hover{background:#9c3c2e}
+.city-app .errand-cta:active{transform:translateY(2px);box-shadow:0 1px 0 #7e3429}
+.city-app .errand-air-strip .errand-cta{margin-bottom:3px}
+.city-app .errand-moor{min-height:34px;margin:0;padding:0 14px;border-color:#63746a66;border-radius:0;background:transparent;font-size:10px;letter-spacing:.12em;white-space:nowrap;touch-action:manipulation;transition:background .15s}
+.city-app .errand-moor:hover{background:#fff9ea}
+.city-app .errand-letter-card{position:relative;z-index:3;width:330px;max-width:100%;min-height:62px;padding:14px 64px 13px 18px;background:var(--errand-cream);border:1px solid var(--errand-line);box-shadow:4px 4px 0 #283b3b33;animation:errand-letter 6s linear both}
+.city-app .errand-letter-card p{margin:0 0 8px;font-family:Georgia,'Palatino Linotype',serif;font-size:15px;font-style:italic;line-height:1.5;color:var(--ink);text-wrap:pretty}
+.city-app .errand-letter-from{display:block;font-size:9px;font-weight:700;letter-spacing:.14em;line-height:1.5;text-transform:uppercase;color:var(--errand-label)}
+.city-app .errand-letter-card .errand-stamp{position:absolute;top:9px;right:10px;width:44px;height:44px}
+.city-app .errand-steer{display:none;padding:6px 12px;background:#f6f0dbcc;font-size:9px;font-weight:700;letter-spacing:.16em;white-space:nowrap;color:#2c4642}
+
+/* The ending: one sheet in the middle, as the map is laid, with the ten stamps landing along a row. */
+.city-app .errand-ending{position:absolute;z-index:3;inset:0;margin:auto;width:min(580px,calc(100% - 32px));height:fit-content;max-height:calc(100% - 32px);overflow:auto;padding:34px 36px 30px;background:var(--errand-cream);border:1px solid var(--errand-line);box-shadow:6px 6px 0 #283b3b33;text-align:center;color:var(--ink);animation:errand-unfold .8s var(--errand-ease) both}
+.city-app .errand-ending h2{margin:0 0 12px;font-size:30px;font-weight:400;line-height:1.18;letter-spacing:-.03em;color:var(--copper);text-wrap:balance}
+.city-app .errand-ending p{margin:0;font-size:13px;line-height:1.65;color:var(--errand-mute)}
+.city-app .errand-ending-stamps{display:flex;flex-wrap:wrap;justify-content:center;gap:6px 4px;margin:22px 0 24px;padding:16px 0;border-block:1px solid #263d3933}
+.city-app .errand-ending-stamp{width:46px;height:46px;border-radius:50%}
+.city-app .errand-ending-stamp:empty{border:1px dashed #4b5c5255}
+.city-app .errand-ending-stamp .errand-stamp{width:100%;height:100%;animation:errand-land .14s cubic-bezier(.55,0,1,.45) calc(.75s + var(--i,0) * .09s) both}
+.city-app .errand-ending-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:10px}
+.city-app .errand-ending-actions button{min-height:44px;margin:0;padding:0 18px;border-color:#63746a66;border-radius:0;background:transparent;font-size:11px;letter-spacing:.14em;touch-action:manipulation;transition:background .15s}
+.city-app .errand-ending-actions button:hover{background:#fff9ea}
+.city-app .errand-ending-actions .errand-cta{padding:0 24px;border-color:var(--copper);background:var(--copper);transition:background .18s,transform .12s,box-shadow .12s}
+.city-app .errand-ending-actions .errand-cta:hover{background:#9c3c2e}
+
+/* The stamp card: the map's sheet, with the day in three rows. */
+.city-app .errand-card-scrim{position:absolute;inset:0;z-index:5;background:#1f333057}
+.city-app .errand-card{position:absolute;z-index:6;inset:0;margin:auto;width:min(900px,calc(100% - 32px));height:fit-content;max-height:calc(100% - 32px);display:flex;flex-direction:column;background:var(--errand-cream);border:1px solid var(--errand-line);box-shadow:6px 6px 0 #283b3b33;color:var(--ink);outline:0;animation:errand-unfold .45s var(--errand-ease) both}
+.city-app .errand-card-head{display:flex;align-items:center;gap:16px;padding:6px 8px 6px 24px;border-bottom:1px solid #263d3944;font-size:11px;font-weight:700;letter-spacing:.14em}
+.city-app .errand-card-head b{margin-left:auto;font-size:9px;letter-spacing:.17em;color:#7d6251}
+.city-app .errand-card-head button{display:grid;place-items:center;width:44px;height:44px;margin:0;padding:0;border:0;background:transparent}
+.city-app .errand-card-head button:hover{background:transparent;color:var(--copper)}
+.city-app .errand-icon{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round}
+.city-app .errand-card-body{flex:1;min-height:0;overflow:auto;padding:22px 24px 22px;scrollbar-color:#51625c77 transparent;scrollbar-width:thin}
+.city-app .errand-premise{max-width:68ch;margin:0 0 20px;font-family:Georgia,'Palatino Linotype',serif;font-size:15px;line-height:1.62;color:#2f4844;text-wrap:pretty}
+.city-app .errand-card-row{padding:14px 0 8px;border-top:1px solid #263d3933}
+.city-app .errand-card-row h3{margin:0 0 8px;font:700 9px/1.2 'Trebuchet MS','Gill Sans',sans-serif;letter-spacing:.17em;color:var(--errand-label)}
+.city-app .errand-card-row ol{list-style:none;display:grid;grid-template-columns:repeat(var(--n,3),minmax(0,1fr));gap:8px;margin:0;padding:0}
+.city-app .errand-cell-face{display:flex;flex-direction:column;align-items:center;width:100%;height:100%;margin:0;padding:10px 10px 12px;border:0;border-radius:0;background:transparent;font:inherit;font-weight:400;letter-spacing:0;text-align:center;color:inherit}
+.city-app button.errand-cell-face{outline-offset:-3px;transition:background .15s}
+.city-app button.errand-cell-face:hover{background:#fff9eab3}
+.city-app .errand-cell-ring{display:grid;place-items:center;flex:none;width:64px;height:64px;margin-bottom:9px;border-radius:50%;font-family:Georgia,'Palatino Linotype',serif;font-size:22px;line-height:1}
+.city-app .errand-cell-ring .errand-stamp{width:100%;height:100%}
+.city-app .errand-cell.is-open .errand-cell-ring{border:1.5px dashed var(--copper);color:var(--copper)}
+/* The errand in hand: the ring is drawn solid, and doubled like a postmark. */
+.city-app .errand-cell.is-current .errand-cell-ring{border-style:solid;box-shadow:inset 0 0 0 3px var(--errand-cream),inset 0 0 0 4px var(--copper)}
+.city-app .errand-cell.is-locked .errand-cell-ring{margin-bottom:0;border:1px dashed #4b5c5244;color:#4b5c5255}
+.city-app .errand-cell-now{margin-bottom:4px;font-size:8px;font-weight:700;letter-spacing:.17em;color:var(--copper)}
+.city-app .errand-cell-title{font-family:Georgia,'Palatino Linotype',serif;font-size:16px;line-height:1.2;letter-spacing:-.015em;text-wrap:balance}
+.city-app .errand-cell-place{margin-top:4px;font-size:9px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--errand-label)}
+.city-app .errand-cell-blurb{margin-top:6px;font-size:12px;line-height:1.5;color:var(--errand-mute);text-wrap:pretty}
+.city-app .errand-cell-keepsake{margin-top:4px;font-family:Georgia,'Palatino Linotype',serif;font-size:13px;font-style:italic;line-height:1.35;color:var(--errand-mute);text-wrap:balance}
+.city-app .errand-card-foot{margin:8px 0 0;padding-top:14px;border-top:1px solid #263d3933;font-size:11px;line-height:1.5;letter-spacing:.04em;color:var(--errand-label)}
+
+/*
+ * A scene card: the loading page's paper over everything, closing in from the corners like that page's iris, holding,
+ * and opening again: 0.7 s, 1.4 s and 1 s, as the engine counts them. The words are printed on the paper, so the iris
+ * closes over them last and opens through them first. Left alone (no animation) the paper simply covers the screen.
+ */
+.city-app .errand-scene{--errand-open:71vmax;position:absolute;inset:0;z-index:10;display:grid;place-items:center;padding:24px;background:#f4eeda;text-align:center;color:var(--ink);
+  -webkit-mask-image:radial-gradient(circle at 50% 50%,transparent calc(var(--errand-iris) - 1.5px),#000 var(--errand-iris));
+  mask-image:radial-gradient(circle at 50% 50%,transparent calc(var(--errand-iris) - 1.5px),#000 var(--errand-iris));
+  animation:errand-iris 3.1s linear both}
+/* Out to the far corners: 71vmax always reaches, hypot() is the exact distance where it is understood. */
+@supports (width:hypot(1px,1px)){
+  .city-app .errand-scene{--errand-open:hypot(50vw,50vh)}
+}
+.city-app .errand-scene-words{width:min(820px,100%);animation:errand-scene-words 3.1s linear both}
+.city-app .errand-scene h2{margin:0;font-size:clamp(40px,7.2vw,84px);font-weight:400;line-height:.98;letter-spacing:-.045em;color:var(--copper);text-wrap:balance}
+.city-app .errand-scene-words i{display:block;width:56px;height:1px;margin:clamp(18px,3.2vh,30px) auto;background:var(--ink)}
+.city-app .errand-scene p{max-width:46ch;margin:0 auto;font-size:15px;line-height:1.6;color:#2f4844;text-wrap:balance}
+
+/* JUMP: for a finger only. */
+.city-app .errand-jump{position:absolute;z-index:2;right:20px;bottom:28px;display:none;place-items:center;width:64px;height:64px;margin:0;padding:0;border:1px solid var(--errand-line);border-radius:50%;background:#faf3dff2;box-shadow:3px 3px 0 #283b3b33;font-size:10px;letter-spacing:.14em;color:var(--ink);touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;transition:transform .12s,box-shadow .12s}
+.city-app .errand-jump:active{transform:translate(2px,2px);box-shadow:1px 1px 0 #283b3b33}
+
+@keyframes errand-unfold{from{opacity:0;clip-path:inset(0 44% 0 44%)}to{opacity:1;clip-path:inset(-8px)}}
+@keyframes errand-fold{from{opacity:1;clip-path:inset(-8px)}to{opacity:0;clip-path:inset(0 44% 0 44%)}}
+@keyframes errand-unfold-down{from{opacity:0;clip-path:inset(0 0 100% 0)}to{opacity:1;clip-path:inset(0)}}
+@keyframes errand-rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes errand-nudge{from{transform:none}to{transform:translateX(3px)}}
+@keyframes errand-toast{0%{opacity:0;transform:translateY(-6px)}6%{opacity:1;transform:none}88%{opacity:1}100%{opacity:0}}
+@keyframes errand-caption{0%{opacity:0;transform:translateY(6px)}6%{opacity:1;transform:none}86%{opacity:1}100%{opacity:0}}
+@keyframes errand-letter{0%{opacity:0;clip-path:inset(0 44% 0 44%)}7%{opacity:1;clip-path:inset(-8px)}90%{opacity:1;clip-path:inset(-8px)}100%{opacity:0;clip-path:inset(-8px)}}
+@keyframes errand-ink{to{stroke-dashoffset:0}}
+@keyframes errand-show{from{opacity:0}to{opacity:1}}
+/* 120 ms down onto the paper, held, and gone as the chip turns to the next errand. */
+@keyframes errand-thump{0%{opacity:0;transform:rotate(var(--tilt,0deg)) scale(1.35);animation-timing-function:cubic-bezier(.55,0,1,.45)}13.3%,90%{opacity:1;transform:rotate(var(--tilt,0deg)) scale(1)}100%{opacity:0;transform:rotate(var(--tilt,0deg)) scale(1)}}
+@keyframes errand-land{from{opacity:0;transform:rotate(var(--tilt,0deg)) scale(1.35)}to{opacity:1;transform:rotate(var(--tilt,0deg)) scale(1)}}
+@keyframes errand-dip{0%,12%{transform:none}16%{transform:translateY(2px);animation-timing-function:cubic-bezier(.16,1,.3,1)}36%,100%{transform:none}}
+/* Closed by 0.7 s, held until 2.1 s, open again at 3.1 s; it opens on the loading page's own curve. */
+@keyframes errand-iris{
+  0%{--errand-iris:var(--errand-open);animation-timing-function:cubic-bezier(.5,0,.3,1)}
+  22.58%{--errand-iris:0px;animation-timing-function:linear}
+  67.74%{--errand-iris:0px;animation-timing-function:cubic-bezier(.6,0,.3,1)}
+  100%{--errand-iris:var(--errand-open)}
+}
+@keyframes errand-scene-words{0%,10%{opacity:0;transform:translateY(10px);animation-timing-function:cubic-bezier(.16,1,.3,1)}27%,100%{opacity:1;transform:none}}
+@keyframes errand-scene-fade{0%{opacity:0}22.58%,67.74%{opacity:1}100%{opacity:0}}
+
+/* A mouse: the key that opens the stamp card is shown on its button, and the plane can be steered with a click. */
+@media(hover:hover) and (pointer:fine){
+  .city-app .errand-chip-card::after{content:"C";display:grid;place-items:center;width:15px;height:15px;border:1px solid currentColor;border-radius:2px;font-size:8px;letter-spacing:0;line-height:1;opacity:.8}
+  .city-app .errand-steer{display:block}
+}
+/* A finger: JUMP is shown, the column at the bottom stands clear of it, and the line of keys (CourierHud) is put away. */
+@media(pointer:coarse){
+  .city-app .errand-jump{display:grid}
+  .city-app .errand-foot{bottom:104px}
+  .city-app .errand-hint{display:none}
+}
+/* Narrower than the chip and a centred note side by side: the top column takes what is left beside the chip. */
+@media(max-width:1040px){
+  .city-app .errand-top{left:328px}
+}
+@media(max-width:700px){
+  /* The chip is one line under the header: which errand, what to do now, and the card. */
+  .city-app .errand-chip{top:60px;left:12px;right:12px;width:auto;display:flex;align-items:stretch;min-height:44px}
+  .city-app .errand-chip-head{display:contents}
+  .city-app .errand-eyebrow{order:1;padding-left:12px}
+  .city-app .errand-chip-body{order:2;flex:1;min-width:0;display:flex;align-items:center;padding:0 10px}
+  .city-app .errand-chip-card{order:3;min-height:42px;margin-left:auto}
+  .city-app .errand-chip h2{display:none;overflow:hidden;font-size:15px;line-height:1.3;letter-spacing:-.015em;white-space:nowrap;text-overflow:ellipsis}
+  .city-app .errand-chip h2:only-child,.city-app .errand-chip.is-thumping h2{display:block}
+  .city-app .errand-chip.is-thumping .errand-objective{display:none}
+  .city-app .errand-objective{flex:1;min-width:0;margin:0;font-size:11px;white-space:nowrap}
+  .city-app .errand-objective>span:first-of-type{min-width:0;overflow:hidden;text-overflow:ellipsis}
+  .city-app .errand-chip-stamp{right:92px;bottom:2px;width:38px;height:38px}
+  .city-app .errand-top{top:116px;left:0;padding:0 12px}
+  .city-app .errand-note{padding:12px 15px 14px;font-size:13px}
+  .city-app .errand-foot{padding:0 12px}
+  .city-app .errand-prompt{font-size:11px}
+  .city-app .errand-talk{padding:13px 56px 14px 15px}
+  .city-app .errand-talk-text{font-size:15px}
+  .city-app .errand-talk.is-caption{padding:10px 14px 11px}
+  .city-app .errand-talk.is-caption .errand-talk-text{font-size:14px}
+  .city-app .errand-air-strip{flex-wrap:wrap;justify-content:center;gap:8px 12px;padding:8px 10px}
+  .city-app .errand-air-strip>button:first-child{margin-left:0}
+  .city-app .errand-letters{gap:5px}
+  .city-app .errand-letter{width:20px;height:18px}
+  .city-app .errand-ending{padding:24px 18px 22px}
+  .city-app .errand-ending h2{font-size:23px}
+  .city-app .errand-ending-stamps{max-width:258px;margin:18px auto 20px}
+  .city-app .errand-ending-actions button{flex:1 1 100%}
+  .city-app .errand-card-head{padding-left:16px}
+  .city-app .errand-card-body{padding:16px}
+  .city-app .errand-premise{font-size:14px}
+  /* The card's rows become lists: each errand a line, with its ring to the left; rings not yet open sit side by side. */
+  .city-app .errand-card-row ol{display:flex;flex-wrap:wrap;gap:4px 8px}
+  .city-app .errand-cell{flex:1 1 100%}
+  .city-app .errand-cell.is-locked{flex:0 0 auto}
+  .city-app .errand-cell-face{display:grid;grid-template-columns:48px minmax(0,1fr);column-gap:12px;align-items:start;justify-items:start;padding:8px 6px;text-align:left}
+  .city-app .errand-cell-face>span{grid-column:2}
+  .city-app .errand-cell-face>.errand-cell-ring{grid-column:1;grid-row:1 / span 5;width:48px;height:48px;margin:0;font-size:18px}
+  .city-app .errand-cell.is-locked .errand-cell-face{display:block;padding:6px}
+  .city-app .errand-scene p{font-size:14px}
+}
+
+/*
+ * Reduced motion. styles.css has already stopped every animation and transition; these few are put back, because each
+ * tells her something she needs and none of them moves across the screen.
+ * - A scene card fades in and out over the same 3.1 s, with no iris.
+ * - The bell rope does not swing: a bar fills up to each beat (BellRope.tsx draws it).
+ * - The wait's ring still fills (it is the only sign the wait is counting), and the postcard's strokes appear whole,
+ *   one at a time, instead of being drawn.
+ * Written twice: once for the system's setting, once for the page's switch.
+ */
+@media(prefers-reduced-motion:reduce){
+  .city-app .errand-scene{-webkit-mask-image:none;mask-image:none;animation:errand-scene-fade 3.1s linear both!important}
+  .city-app .errand-bell-swing{display:none}
+  .city-app .errand-bell-bar{display:block}
+  .city-app .errand-wait.is-running .errand-ring-fill{animation:errand-ink var(--wait,5s) linear both!important}
+  .city-app .errand-sketch path{stroke-dashoffset:0;opacity:0}
+  .city-app .errand-wait.is-running .errand-sketch path{animation:errand-show var(--step,.3s) step-end var(--at,0s) both!important}
+}
+.city-app.reduced-motion .errand-scene{-webkit-mask-image:none;mask-image:none;animation:errand-scene-fade 3.1s linear both!important}
+.city-app.reduced-motion .errand-bell-swing{display:none}
+.city-app.reduced-motion .errand-bell-bar{display:block}
+.city-app.reduced-motion .errand-wait.is-running .errand-ring-fill{animation:errand-ink var(--wait,5s) linear both!important}
+.city-app.reduced-motion .errand-sketch path{stroke-dashoffset:0;opacity:0}
+.city-app.reduced-motion .errand-wait.is-running .errand-sketch path{animation:errand-show var(--step,.3s) step-end var(--at,0s) both!important}

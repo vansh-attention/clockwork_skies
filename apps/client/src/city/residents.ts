@@ -14,6 +14,9 @@ import { nearestOnPolyline, type LondonPlan } from "./londonPlan";
  * Their short pavement walks are validated against the same static world as the courier, including London props.
  * Each is a drawn person (courier/figure.ts) in everyday London dress, walking with the same human gait as the courier
  * (courier/humanGait.ts); all share one material. Far beyond the street haze they rest and hide.
+ *
+ * A story may ask one of them to stop and turn to the courier for a while (attend, below). That is all a story can do
+ * to them, and with no one ever asked, everyone walks and stands exactly as they did before it could.
  */
 type Point = { x: number; z: number };
 export type ResidentRoute = Readonly<{ height: number }> & (
@@ -47,6 +50,22 @@ export type BuiltResidents = {
    */
   blocks(x: number, z: number, radius: number): boolean;
   /**
+   * Someone turns to her. The resident `id` ("resident-<district>-<slot>") stops where they are and turns, eased over
+   * about a quarter of a second, to face the point (x, z) in the island's own coordinates; called every frame with her
+   * position, they keep facing her as she moves. Without a point they stop and keep facing as they were. A stander
+   * only turns; a walker stops mid-stretch. Either stays as solid as ever where they stand (blocks).
+   *
+   * `attend(null)` lets them go: they turn back and carry on from where they stopped, with no jump. One resident at a
+   * time: attending another lets the last one go. An unknown id is ignored (whoever was attending still is). It takes
+   * effect at the next update(). The copies of these people on other islands (replicate) are not affected.
+   */
+  attend(id: string | null, x?: number, z?: number): void;
+  /**
+   * Where the resident `id` is drawn now, in the island's own coordinates, and the way they face (0 faces −Z, positive
+   * turns toward +X, as headingAlong gives). Null for an unknown id, or a copy that has not yet been placed.
+   */
+  where(id: string): { x: number; z: number; heading: number } | null;
+  /**
    * Frees what a scene's own teardown (disposing every mesh's geometry and material it finds) cannot reach: each
    * figure's bone texture.
    */
@@ -78,8 +97,12 @@ const EASE_SECONDS = 0.6;
 export const RESIDENT_BODY = 0.5;
 /** A walker makes way when the courier stands in its path: this far ahead, this close to its line. */
 export const MAKE_WAY = { ahead: 2.6, across: 1.1, rate: 6 } as const;
+/** Someone asked to attend (see BuiltResidents.attend) has stopped and turned to her, or turned back, in this long. */
+export const ATTEND_SECONDS = 0.25;
 /** The heading of a figure facing along (x, z): 0 faces −Z, positive turns toward +X (figure.ts, poseFigure). */
 export const headingAlong = (x: number, z: number) => Math.atan2(x, -z);
+/** 0 to 1, leaving and arriving gently. */
+const smooth = (s: number) => s * s * (3 - 2 * s);
 function routeLength(route: ResidentRoute): number {
   if (route.kind === "arc") return route.halfArc * 2;
   return route.points.slice(1).reduce((sum, p, i) => sum + Math.hypot(p.x - route.points[i]!.x, p.z - route.points[i]!.z), 0);
@@ -364,19 +387,35 @@ function residentsOf(agents: readonly ResidentAgent[], figures: readonly Figure[
     group.add(figure.group);
     return {
       agent, figure, gait: createHumanGait() as HumanGait, pose: createFigurePose() as FigurePose, x: NaN, z: NaN,
-      /** The drawn heading (last frame's, for making way). */
+      /** The heading their route gives them (last frame's, for making way). */
       heading: NaN,
-      /** 1 walking on, 0 stopped to make way; and the route time lost to making way, so far. */
+      /** The heading they are drawn with: the route's, except while they turn to her or back (attend). */
+      drawn: NaN,
+      /** 1 walking on, 0 stopped to make way; and the route time lost to making way and to attending, so far. */
       flow: 1, paused: 0,
+      /**
+       * Attending, each 0 to 1: how far they have turned to her, and how far they have stopped for her. Both rise in
+       * ATTEND_SECONDS; the turn goes back as quickly, the pace returns as gently as a walker sets off (EASE_SECONDS).
+       */
+      turned: 0, halted: 0,
+      /** The heading that faces her (kept after she lets them go, to turn back from). */
+      face: NaN,
     };
   });
+  type Person = (typeof people)[number];
+  const byId = new Map<string, Person>(people.map((person) => [person.agent.id, person]));
+  /** Who is turned to her, if anyone, and the point they face. */
+  let attending: Person | null = null, attendX = NaN, attendZ = NaN;
   let lastTime = NaN;
   function update(time: number, reduced: boolean, viewpoint?: THREE.Vector3, courier?: Readonly<{ x: number; z: number }> | null): void {
     const t = reduced || !Number.isFinite(time) ? 0 : time;
     const dt = Number.isFinite(lastTime) ? Math.min(0.2, Math.max(0, t - lastTime)) : 0;
+    /** The scene clock's whole step, however long (or backwards): what someone stopped for her must not follow. */
+    const elapsed = Number.isFinite(lastTime) ? t - lastTime : 0;
     lastTime = t;
     for (const person of people) {
       const { agent, figure, gait, pose } = person;
+      const pausedBefore = person.paused;
       // Making way: a walker with the courier standing in its path eases to a stop, and walks on once she has gone.
       // The route clock only loses the time spent stopped, so with no one in the way it keeps the scene's time.
       if (!reduced && dt > 0 && !agent.stationary && Number.isFinite(person.heading)) {
@@ -391,8 +430,42 @@ function residentsOf(agents: readonly ResidentAgent[], figures: readonly Figure[
         if (person.flow > 0.999) person.flow = 1;
         person.paused += (1 - person.flow) * dt;
       }
+      // Attending: the one she has asked for stops and turns to her; let go, they turn back and walk on. Nobody else
+      // reaches this, so with no one ever asked, everyone is placed exactly as they always were.
+      if (person === attending || person.turned > 0 || person.halted > 0) {
+        const held = person === attending;
+        if (reduced) {
+          // Reduced motion has no easing to show: they are turned to her, or not.
+          person.turned = person.halted = held ? 1 : 0;
+        } else if (held) {
+          person.turned = Math.min(1, person.turned + dt / ATTEND_SECONDS);
+          person.halted = Math.min(1, person.halted + dt / ATTEND_SECONDS);
+        } else {
+          person.turned = Math.max(0, person.turned - dt / ATTEND_SECONDS);
+          person.halted = Math.max(0, person.halted - dt / EASE_SECONDS);
+        }
+        // A walker's place is a function of the route clock, so stopping them is stopping that clock. Of a frame's own
+        // step (dt) it loses the share they have stopped by, less what making way has already taken. Whatever more
+        // the scene clock moved (a hidden tab's long gap, or a step backwards as reduced motion comes on) it loses
+        // whole: nobody stopping for her, stopped, or setting off again is carried along by a jump in time, and on
+        // release they go on from where they stood.
+        if (!agent.stationary) person.paused += elapsed - dt + smooth(person.halted) * (dt - (person.paused - pausedBefore));
+      }
       const placed = poseAt(agent, reduced ? 0 : t - person.paused);
       person.heading = placed.heading;
+      person.drawn = placed.heading;
+      if (person.turned > 0) {
+        if (person === attending && Number.isFinite(attendX) && Number.isFinite(attendZ)) {
+          const dx = attendX - placed.x, dz = attendZ - placed.z;
+          // A point on the very spot they stand on gives no direction: they keep the last one.
+          if (dx * dx + dz * dz > 1e-6) person.face = headingAlong(dx, dz);
+        }
+        if (Number.isFinite(person.face)) {
+          // The shorter way round, from the way their route has them facing.
+          const turn = person.face - placed.heading;
+          person.drawn += Math.atan2(Math.sin(turn), Math.cos(turn)) * smooth(person.turned);
+        }
+      }
       const near = !viewpoint || Math.hypot(placed.x - viewpoint.x, placed.z - viewpoint.z) <= RESIDENT_VIEW_DISTANCE;
       figure.group.visible = near;
       const distance = Number.isFinite(person.x) ? Math.hypot(placed.x - person.x, placed.z - person.z) : 0;
@@ -401,13 +474,13 @@ function residentsOf(agents: readonly ResidentAgent[], figures: readonly Figure[
       const ground = world.surfaceAt(placed.x, placed.z);
       const y = ground.walkable ? ground.height : agent.route.height;
       figure.group.position.set(placed.x, y, placed.z);
-      figure.group.rotation.set(0, -person.heading, 0);
+      figure.group.rotation.set(0, -person.drawn, 0);
       if (!near && !reduced) continue;
       // A frame's step can only be a stroll's worth: anything longer (a time jump, the first frame) is not walking.
       const stepping = dt > 0 && distance <= agent.speed * dt * 1.5 + 1e-6;
       updateHumanGait(gait, {
         dt: dt > 0 ? dt : 1 / 60, distance: stepping ? distance : 0, speed: stepping && dt > 0 ? distance / dt : 0,
-        heading: person.heading, y, reduced, scale: figure.scale, pace: figure.pace, leg: figure.leg,
+        heading: person.drawn, y, reduced, scale: figure.scale, pace: figure.pace, leg: figure.leg,
       });
       // Independent scene-clock phases prevent the whole crowd breathing and blinking in unison.
       gait.time = t + agent.phase;
@@ -426,8 +499,22 @@ function residentsOf(agents: readonly ResidentAgent[], figures: readonly Figure[
     }
     return false;
   }
+  function attend(id: string | null, x?: number, z?: number): void {
+    if (id === null) { attending = null; return; }
+    const person = byId.get(id);
+    if (!person) return;
+    // Someone turned to afresh has no earlier point to face (one still turning back keeps theirs, so as not to snap).
+    if (person !== attending && person.turned === 0) person.face = NaN;
+    attending = person;
+    attendX = x ?? NaN;
+    attendZ = z ?? NaN;
+  }
+  function where(id: string): { x: number; z: number; heading: number } | null {
+    const person = byId.get(id);
+    return person && Number.isFinite(person.x) ? { x: person.x, z: person.z, heading: person.drawn } : null;
+  }
   return {
-    group, agents, update, blocks,
+    group, agents, update, blocks, attend, where,
     dispose() {
       for (const person of people) person.figure.mesh.skeleton.dispose();
     },

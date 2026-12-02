@@ -23,6 +23,8 @@ export const SKY_COLORS = {
   cloudShade: "#93d8ca",
   speck: "#f7f3e2",
 } as const;
+/** A sky's colours at any hour: SKY_COLORS is the morning's (timeOfDay.ts has the others). */
+export type SkyColors = Readonly<Record<keyof typeof SKY_COLORS, string>>;
 
 const domeVertex = /* glsl */ `
   out vec3 vDirection;
@@ -195,6 +197,22 @@ export class Sky {
     (uniforms.uCamera!.value as THREE.Vector3).copy(camera.position);
     uniforms.uTime!.value = time;
     uniforms.uSize!.value = pixelRatio;
+  }
+
+  /**
+   * Repaint the sky for another time of day (timeOfDay.ts): the dome's four colours and the dust's. Only the values
+   * of uniforms that already exist are written (into the colour objects they already hold), so no shader is rebuilt
+   * and no uniform, colour or texture is made; a sky this is never called on stays exactly as it was made. It is meant
+   * for a change of light, not for every frame: each colour is read from its hex text. `horizon` is not painted here:
+   * the dome has no such colour, it is the far fog's, which the scene sets.
+   */
+  setColors(colors: SkyColors): void {
+    const dome = this.domeMaterial.uniforms;
+    (dome.uZenith!.value as THREE.Color).set(colors.zenith);
+    (dome.uBelow!.value as THREE.Color).set(colors.below);
+    (dome.uCloudLight!.value as THREE.Color).set(colors.cloudLight);
+    (dome.uCloudShade!.value as THREE.Color).set(colors.cloudShade);
+    (this.speckMaterial.uniforms.uColor!.value as THREE.Color).set(colors.speck);
   }
 
   dispose(): void {
