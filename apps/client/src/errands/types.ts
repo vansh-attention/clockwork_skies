@@ -81,8 +81,11 @@ type StepCommon = {
   prompt: string;
   /** A conversation shown when the step is done; she stands still while it is read. */
   lines?: readonly Line[];
-  /** For counted steps: a passing caption when the count reaches `at` (it does not stop her). */
-  during?: readonly { at: number; line: Line }[];
+  /**
+   * For counted steps: a passing caption (it does not stop her) when the count reaches `at`, or, where `at` names a
+   * spot, when that spot is done.
+   */
+  during?: readonly { at: number | AnchorId; line: Line }[];
 };
 /**
  * One step of an errand.
@@ -93,7 +96,7 @@ type StepCommon = {
  * - hop: land from a jump on each square (any order).
  * - beat: press E on the beat `hits` times; a press off the beat costs nothing.
  * - float: press E at each spot (any order).
- * - board: press E; the controller takes off.
+ * - board: press E; the controller takes off. Its `lines` are passing captions (she is already moving).
  * - escape: fly `radius` units from the island's centre.
  */
 export type ErrandStep = StepCommon & (
@@ -112,7 +115,7 @@ export type ErrandDef = {
   title: string;
   /** Where it starts, for the stamp card ("Covent Garden"). */
   place: string;
-  /** One line for the stamp card. */
+  /** One line in the story's voice: on the stamp card, and as a passing caption when the errand becomes the active one. */
   blurb: string;
   /** What it leaves aboard the plane, drawn and named on the stamp card. */
   keepsake: string;
@@ -139,9 +142,16 @@ export type ErrandScript = {
   cards: Record<Scene, { title: string; caption: string }>;
   ending: { lines: readonly string[]; choices: Record<EndingChoice, string> };
   /** Small standing phrases: the stamp toast, the bell's miss, the flight strip. */
-  phrases: {
-    stamped: string; offBeat: string; horizon: string; returnToQuay: string; boardAgain: string; allDone: string;
-  };
+  phrases: ErrandPhrases;
+};
+/**
+ * - stamped: the toast's lead-in ("Stamp added:"), followed by the errand's title.
+ * - offBeat: the toast for a pull off the beat. horizon: the button. horizonReady: the objective line once it is offered.
+ * - returnToQuay: the button when flying on. boardAgain: the prompt at the mooring after the ending.
+ * - allDone: the chip's line when all ten are stamped.
+ */
+export type ErrandPhrases = {
+  stamped: string; offBeat: string; horizon: string; horizonReady: string; returnToQuay: string; boardAgain: string; allDone: string;
 };
 
 // --- the save -----------------------------------------------------------------------------------------------------
@@ -158,6 +168,8 @@ export type ErrandSave = {
   active: ErrandId | null;
   steps: Partial<Record<ErrandId, { step: number; mask: number }>>;
   escaped: boolean;
+  /** She stayed for a full turn of the waltz after errand 3. */
+  encore?: boolean;
 };
 
 // --- flight -------------------------------------------------------------------------------------------------------
@@ -182,6 +194,7 @@ export type StampState = "locked" | "open" | "active" | "done";
  * Everything the screen draws, rebuilt only when something changes: `version` goes up and a new object is returned.
  * Passing moments carry a `seq` that goes up each time one happens, so the screen can replay an animation.
  * Times are on the engine's clock (the `now` the screen is given), never wall time.
+ * The screen needs nothing but this: every word it shows that comes from the script is carried here.
  */
 export type ErrandSnapshot = {
   readonly version: number;
@@ -215,15 +228,18 @@ export type ErrandSnapshot = {
   readonly stamped: { id: ErrandId; seq: number } | null;
   /** A scene card to play: it closes over 0.7 s, holds 1.4 s, opens over 1 s. */
   readonly card: { scene: Scene; title: string; caption: string; seq: number } | null;
-  /** The opening note is out (a new game, before she has moved off). */
-  readonly opening: boolean;
+  /** The opening note's words while it is out (a new game, before she has moved off); otherwise null. */
+  readonly opening: string | null;
+  /** The opening note's words always, for the stamp card's first lines. */
+  readonly premise: string;
   readonly flight: FlightPhase;
   /** The nine farewell letters, in errand order; null on foot. */
   readonly letters: readonly { from: string; text: string; open: boolean }[] | null;
   /** The "Head for the horizon" button. */
   readonly horizon: "hidden" | "offered" | "going";
-  /** The ending card is up. */
-  readonly ending: boolean;
+  /** The ending card's words while it is up; otherwise null. */
+  readonly ending: { lines: readonly string[]; choices: Record<EndingChoice, string> } | null;
+  readonly phrases: ErrandPhrases;
 };
 
 /** What happened, for the director: sound, props, daylight, announcements. */
@@ -236,6 +252,8 @@ export type ErrandEvent =
   | { type: "beat-hit"; hits: number }
   | { type: "beat-miss" }
   | { type: "errand-done"; id: ErrandId; done: number }
+  /** She stayed for the whole waltz: stamp 3 gains its second ring. */
+  | { type: "encore" }
   /** A scene card has started to close. */
   | { type: "card"; scene: Scene }
   /** The card now covers the screen: change the light, move her. */
