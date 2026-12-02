@@ -396,6 +396,53 @@ describe("attachFollowInput", () => {
     expect(follow.calls).toHaveLength(4);
   });
 
+  describe("still clicks", () => {
+    const press = (type: string, x: number, y: number, button = 0) => Object.assign(new Event(type, { cancelable: true }), { clientX: x, clientY: y, button, pointerId: 1 });
+    function setUp() {
+      const canvas = new EventTarget();
+      const follow = fakeFollow();
+      const clicks: string[] = [];
+      let time = 0;
+      attachFollowInput(canvas, follow, () => true, (button, x, y) => clicks.push(`${button} ${x},${y}`), () => time);
+      const tap = (button: number, moveTo: number, heldMs: number) => {
+        time = 1000;
+        canvas.dispatchEvent(press("pointerdown", 100, 100, button));
+        canvas.dispatchEvent(press("pointermove", 100 + moveTo, 100, button));
+        time = 1000 + heldMs;
+        canvas.dispatchEvent(press("pointerup", 100 + moveTo, 100, button));
+      };
+      return { canvas, follow, clicks, tap };
+    }
+
+    it("counts a press that moves at most 6 px and lifts within 0.5 s, and nothing beyond either", () => {
+      const { clicks, tap } = setUp();
+      tap(0, 5, 499);
+      tap(0, 7, 100);
+      tap(0, 0, 501);
+      expect(clicks).toEqual(["0 105,100"]);
+    });
+
+    it("reports a still right click, and lets the right button drag the view", () => {
+      const { clicks, follow, tap } = setUp();
+      tap(2, 0, 200);
+      tap(2, 40, 200);
+      expect(clicks).toEqual(["2 100,100"]);
+      expect(follow.calls).toContain("drag 40,0");
+    });
+
+    it("keeps the context menu off the canvas only when clicks are taken", () => {
+      const { canvas } = setUp();
+      const menu = new Event("contextmenu", { cancelable: true });
+      canvas.dispatchEvent(menu);
+      expect(menu.defaultPrevented).toBe(true);
+      const plain = new EventTarget();
+      attachFollowInput(plain, fakeFollow(), () => true);
+      const other = new Event("contextmenu", { cancelable: true });
+      plain.dispatchEvent(other);
+      expect(other.defaultPrevented).toBe(false);
+    });
+  });
+
   it("ignores input while inactive (flying, suspended) and ends a drag that outlives it", () => {
     const canvas = new EventTarget();
     const follow = fakeFollow();

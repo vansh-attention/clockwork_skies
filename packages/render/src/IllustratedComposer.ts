@@ -10,6 +10,7 @@ import {
   Matrix4,
   Mesh,
   NearestFilter,
+  Object3D,
   OrthographicCamera,
   PlaneGeometry,
   RGBAFormat,
@@ -659,6 +660,23 @@ export class IllustratedComposer {
    * timer query at a time, so the passes' queries follow one another. Null (the default) reports nothing.
    */
   setPassHook(hook: ((pass: ComposerPass) => void) | null) { this.passHook = hook; }
+
+  /**
+   * Compile `object`'s materials for the painted pass before they are first drawn, so adding it later does not hold
+   * the page while the driver builds its shaders. The programs are made with this composer's own target bound and
+   * `scene`'s lights, exactly as the painted pass will ask for them; where the browser can (KHR_parallel_shader_compile)
+   * they build in the background, and the promise settles once they are ready. `object` need not be in `scene` or
+   * visible.
+   */
+  compileAsync(object: Object3D, camera: Camera, scene: Scene): Promise<unknown> {
+    const previous = this.renderer.getRenderTarget();
+    this.renderer.setRenderTarget(this.target);
+    try {
+      return this.renderer.compileAsync(object, camera, scene);
+    } finally {
+      this.renderer.setRenderTarget(previous);
+    }
+  }
 
   /** The depth-only pass over the prepass layer. Shadows are left for the painted pass, which sees every caster. */
   private renderDepthFirst(world: Scene, camera: Camera) {

@@ -25,7 +25,8 @@ import { fit, footfalls, groundAt, hear, mixFor, PET_EARSHOT, type Listener } fr
 
 export type CityMode = "title" | "explore" | "play";
 export type Nudge = "left" | "right" | "up" | "down" | "in" | "out";
-export type CourierDiagnostics = { mode: "walk" | "fly"; position: number[]; taskId: string | null; stepIndex: number; done: boolean; prompt: string | null; motion: CourierMotion };
+/** `routing`: she is walking a clicked route by herself (courier/walkTo.ts). */
+export type CourierDiagnostics = { mode: "walk" | "fly"; position: number[]; taskId: string | null; stepIndex: number; done: boolean; prompt: string | null; motion: CourierMotion; routing?: boolean };
 export type CityDiagnostics = {
   mode: CityMode; focused: number | null; calls: number; triangles: number; camera: number[]; target: number[]; courier: CourierDiagnostics | null;
   population: number;
@@ -50,7 +51,11 @@ export type CitySceneOptions = {
   /** The island's sound, if it has one: the scene tells it each frame where the listener is, and of steps and camera moves. */
   audio?: IslandAudio;
 };
-type CourierDebug = { teleportToObjective(): void; teleportTo(x: number, z: number): void; lookAlong(yaw: number): void };
+/** `walkTo`: walk her to island-local (x, z) as a click would; `refuseAt`: show the refused-click × there. */
+type CourierDebug = {
+  teleportToObjective(): void; teleportTo(x: number, z: number): void; lookAlong(yaw: number): void;
+  walkTo(x: number, z: number): boolean; refuseAt(x: number, z: number): void;
+};
 /**
  * Debug hooks for the islands (`?debug=1`): fly the overview to island `index` (0 is home); set how far from the camera
  * islands keep their small parts (a distance, Infinity for everywhere, or null for the default, where fog hides them).
@@ -113,6 +118,14 @@ export class CityScene {
   private readonly spinBase: number[];
   private readonly anchorBase: number;
   private readonly clock = new THREE.Clock();
+  /** The last frame's requestAnimationFrame timestamp (ms); null before the first and after a hidden spell. */
+  private lastFrameTime: number | null = null;
+  /** The pending idle callback (or timeout) that readies the walk; see schedulePrewarm. */
+  private prewarmHandle: number | null = null;
+  private prewarmIdle = false;
+  private disposed = false;
+  /** `?frameclock=script`: step motion by the script's clock reading, as before (A/B only). */
+  private readonly scriptFrameClock = new URLSearchParams(window.location.search).get("frameclock") === "script";
   private readonly sun = new Sun();
   private readonly sky = new Sky();
   private readonly ambient: BuiltAmbient;
@@ -342,6 +355,8 @@ export class CityScene {
       teleportToObjective: () => { if (this.mode === "play") this.courier?.teleportToObjective(); },
       teleportTo: (x, z) => { if (this.mode === "play") this.courier?.teleportTo(x, z); },
       lookAlong: (yaw) => { if (this.mode === "play") this.courier?.setCameraYaw(yaw); },
+      walkTo: (x, z) => this.mode === "play" && (this.courier?.walkTo(x, z) ?? false),
+      refuseAt: (x, z) => { if (this.mode === "play") this.courier?.refuseAt(x, z); },
     };
   }
 
@@ -369,18 +384,109 @@ export class CityScene {
       enablePan: controls.enablePan, minDistance: controls.minDistance, maxDistance: controls.maxDistance,
       maxPolarAngle: controls.maxPolarAngle, autoRotate: controls.autoRotate, enabled: controls.enabled,
     };
-    this.courier ??= new CourierController({
+    this.courier ??= this.createCourier();
+    this.hudElapsed = 0;
+    this.courier.start();
+  }
+
+  private createCourier(): CourierController {
+    return new CourierController({
       layout: this.layout,
       freeRoam: !!this.layout.plan,
-      world: this.world, camera: this.camera, controls, palette: this.city.palette, canvas: this.canvas, reducedMotion: () => this.reducedMotion,
+      world: this.world, camera: this.camera, controls: this.controls, palette: this.city.palette, canvas: this.canvas, reducedMotion: () => this.reducedMotion,
       people: (x, z, radius) => this.residents.blocks(x, z, radius) || (this.animals?.blocks?.(x, z, radius) ?? false)
         || (this.archipelago?.blocks(x, z, radius) ?? false),
       onJump: () => this.options.audio?.play("jump"),
       onLand: () => this.options.audio?.play("land"),
     });
-    this.hudElapsed = 0;
-    this.courier.start();
   }
+
+  /**
+   * Ready the walk before it is asked for: once the title is up and the page is idle, build the courier and have her
+   * shaders compiled in the background. Setting out then neither builds her inside the click nor stalls the first
+   * frames while the driver compiles (measured: about 0.2 s and 3.9 s). `?prewarm=0` leaves it all to the click (A/B).
+   */
+  private schedulePrewarm() {
+    if (new URLSearchParams(window.location.search).get("prewarm") === "0") return;
+    const run = () => { this.prewarmHandle = null; this.prewarmWalk(); };
+    const idle = (window as Window & { requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number }).requestIdleCallback;
+    this.prewarmHandle = idle ? idle(run, { timeout: 2500 }) : Number(setTimeout(run, 1000));
+    this.prewarmIdle = !!idle;
+  }
+
+  private prewarmWalk() {
+    if (this.disposed || this.courier || this.mode === "play") return;
+    try {
+      this.courier = this.createCourier();
+    } catch {
+      // Setting out will try again, and say what went wrong.
+      this.courier = null;
+      return;
+    }
+    // Her figure and dust, and everything already in the world that the title view has not drawn yet: the townsfolk
+    // and pets (one shared skinned material, first drawn when she walks near them).
+    for (const object of [...this.courier.walkObjects(), this.world]) {
+      this.composer.compileAsync(object, this.camera, this.world).catch(() => { /* the first frame compiles it instead */ });
+    }
+    this.prewarmShadowDepth([...this.courier.walkObjects(), this.world]);
+    this.warmRoutes();
+  }
+
+  /** Ready the click-a-spot route search in idle time, 3 ms a slice, so the first click is as quick as the rest. */
+  private warmRoutes() {
+    const idle = (window as Window & { requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number }).requestIdleCallback;
+    const slice = () => {
+      this.prewarmHandle = null;
+      if (this.disposed || !this.courier) return;
+      if (this.courier.warmRoutes(3)) return;
+      this.prewarmHandle = idle ? idle(slice, { timeout: 1000 }) : Number(setTimeout(slice, 50));
+      this.prewarmIdle = !!idle;
+    };
+    slice();
+  }
+
+  /**
+   * The sun's shadow pass draws skinned figures with a skinned variant of three's depth material, compiled the first
+   * time she (or anyone skinned) casts a shadow: another second and more on the click. Compile it now, the same way the
+   * shadow pass will ask for it: a stand-in sharing each skinned mesh's geometry and skeleton, wearing a depth
+   * material on the face the shadow pass picks (WebGLShadowMap: the opposite of a one-sided material's), with the
+   * sun's shadow map bound. Programs are shared by everything with the same settings, so one per distinct setting is
+   * enough; the stand-in materials are kept, as disposing them would throw the program away again.
+   */
+  private prewarmShadowDepth(roots: readonly THREE.Object3D[]) {
+    let sun: THREE.DirectionalLight | null = null;
+    this.world.traverse((object) => {
+      const light = object as THREE.DirectionalLight;
+      if (!sun && light.isDirectionalLight && light.castShadow && light.shadow.map) sun = light;
+    });
+    // Under the WebGL renderer a light's shadow map is a WebGLRenderTarget.
+    const map = (sun as THREE.DirectionalLight | null)?.shadow.map as THREE.WebGLRenderTarget | null | undefined;
+    if (!map) return;
+    const opposite: Record<number, THREE.Side> = { [THREE.FrontSide]: THREE.BackSide, [THREE.BackSide]: THREE.FrontSide, [THREE.DoubleSide]: THREE.DoubleSide };
+    const done = new Set<THREE.Side>();
+    for (const root of roots) root.traverse((object) => {
+      const mesh = object as THREE.SkinnedMesh;
+      if (!mesh.isSkinnedMesh || !mesh.castShadow || Array.isArray(mesh.material)) return;
+      const material = mesh.material as THREE.Material;
+      const side = material.shadowSide ?? opposite[material.side] ?? THREE.BackSide;
+      if (done.has(side)) return;
+      done.add(side);
+      const depth = new THREE.MeshDepthMaterial();
+      depth.side = side;
+      this.shadowPrewarm.push(depth);
+      const stand = new THREE.SkinnedMesh(mesh.geometry, depth);
+      stand.bind(mesh.skeleton, mesh.bindMatrix);
+      const previous = this.renderer.getRenderTarget();
+      this.renderer.setRenderTarget(map);
+      try {
+        this.renderer.compileAsync(stand, this.camera, this.world).catch(() => { /* the shadow pass compiles it instead */ });
+      } finally {
+        this.renderer.setRenderTarget(previous);
+      }
+    });
+  }
+  /** Depth materials compiled ahead for the shadow pass (see prewarmShadowDepth); kept so their programs stay. */
+  private readonly shadowPrewarm: THREE.Material[] = [];
 
   private leavePlay() {
     this.courier?.stop();
@@ -460,7 +566,7 @@ export class CityScene {
   private courierDiagnostics(): CourierDiagnostics | null {
     if (this.mode !== "play" || !this.courier) return null;
     const { mode, position, task, prompt } = this.courier.snapshot();
-    return { mode, position: [position.x, position.y, position.z], taskId: this.layout.plan ? null : task.taskId, stepIndex: this.layout.plan ? 0 : task.stepIndex, done: this.layout.plan ? false : task.done, prompt: this.layout.plan ? null : prompt, motion: this.courier.motion() };
+    return { mode, position: [position.x, position.y, position.z], taskId: this.layout.plan ? null : task.taskId, stepIndex: this.layout.plan ? 0 : task.stepIndex, done: this.layout.plan ? false : task.done, prompt: this.layout.plan ? null : prompt, motion: this.courier.motion(), routing: this.courier.routing };
   }
 
   private applyMode() {
@@ -598,7 +704,15 @@ export class CityScene {
     // Debug only: the frame's script time is measured for the motion probe.
     const began = this.motion ? performance.now() : 0;
     this.frame = requestAnimationFrame(this.animate);
-    const rawDt = this.clock.getDelta();
+    // When the script got round to reading the clock: it wanders by a couple of milliseconds from frame to frame with
+    // the work done before it. The resolution control judges load by it, as it always has.
+    const scriptDt = this.clock.getDelta();
+    // Motion steps by the gap between the frames' own timestamps instead, which is exactly how long each frame is on
+    // screen: stepping by the script's reading moved her up to a tenth too far or too short on evenly paced frames
+    // (measured with the motion probe), a judder no frame counter shows. `?frameclock=script` restores it for A/B.
+    const presented = time !== undefined && this.lastFrameTime !== null && time > this.lastFrameTime ? (time - this.lastFrameTime) / 1000 : null;
+    this.lastFrameTime = time ?? null;
+    const rawDt = this.scriptFrameClock || presented === null ? scriptDt : presented;
     const dt = Math.min(rawDt, 0.2);
     if (this.mode === "play") this.stepPlay(dt);
     else if (this.flight) this.stepFlight(performance.now());
@@ -635,8 +749,8 @@ export class CityScene {
     this.composer.render(this.world, this.camera, [{ scene: this.sky.overlay, camera: this.camera }]);
     this.gpuTimer.end();
     this.stats = { calls: this.renderer.info.render.calls, triangles: this.renderer.info.render.triangles };
-    this.adaptResolution(rawDt);
-    if (!this.ready) { this.ready = true; this.options.onReady?.(); }
+    this.adaptResolution(scriptDt);
+    if (!this.ready) { this.ready = true; this.options.onReady?.(); this.schedulePrewarm(); }
     if (this.motion) this.recordMotion(this.motion, time ?? began, rawDt, dt, began);
   };
 
@@ -771,6 +885,8 @@ export class CityScene {
 
   private onVisibility = () => {
     if (document.hidden) this.clock.stop(); else this.clock.start();
+    // The first frame back steps by the restarted clock, not by the whole time away.
+    this.lastFrameTime = null;
     // Frames around a hidden spell say nothing about the load.
     this.governor.reset();
   };
@@ -783,6 +899,12 @@ export class CityScene {
   };
 
   dispose() {
+    this.disposed = true;
+    if (this.prewarmHandle !== null) {
+      const cancelIdle = (window as Window & { cancelIdleCallback?: (handle: number) => void }).cancelIdleCallback;
+      if (this.prewarmIdle && cancelIdle) cancelIdle(this.prewarmHandle); else clearTimeout(this.prewarmHandle);
+      this.prewarmHandle = null;
+    }
     cancelAnimationFrame(this.frame);
     window.removeEventListener("resize", this.resize);
     document.removeEventListener("visibilitychange", this.onVisibility);

@@ -80,7 +80,7 @@ describe("play mode", () => {
     scene.setMode("play");
     expect(scene.mode).toBe("play");
     expect(scene.courier).toBeInstanceOf(CourierController);
-    expect(world.children.length).toBe(childrenBefore + 4); // courier group + beacon + parked plane + dust puffs
+    expect(world.children.length).toBe(childrenBefore + 6); // courier group + beacon + parked plane + dust puffs + route ring + refused ×
     expect(scene.shiftTarget).toEqual({ x: 0, y: 0 });
     // The courier's follow camera owns the view: the orbit controls are switched off, their other settings untouched.
     expect(controls.enabled).toBe(false);

@@ -29,6 +29,7 @@ import { createHomeCameraWorld, type CameraWorld } from "./cameraWorld";
 import { createDust, type Dust } from "./dust";
 import { FOLLOW, FollowCamera, attachFollowInput, type FollowProbe, type FollowSubject } from "./followCamera";
 import { createHillTownWalkWorld, type WalkWorld } from "./walkWorld";
+import { ROUTE, RouteFollower, findRoute, nearestStandable, warmRouteGrid, type Point } from "./walkTo";
 
 /**
  * The walking half of the courier controller: it owns the courier model, the task beacon, the follow camera and the
@@ -149,6 +150,48 @@ const SLOPE_RATE = 12;
 const STEP_MIN = 0.15;
 /** A Space press stays queued this long, so pressing just before touching down still jumps. */
 const JUMP_BUFFER_SECONDS = 0.15;
+/** She steps round small things in her way (walker.ts SLIP); `?slip=0` turns it off for A/B. */
+const SLIP_ROUND = typeof window === "undefined" || new URLSearchParams(window.location.search).get("slip") !== "0";
+const switchOff = (name: string, off: string) => typeof window !== "undefined" && new URLSearchParams(window.location.search).get(name) === off;
+/** Click a spot to walk there, a short right click to jump (walkTo.ts); `?pointer=off` for A/B. */
+const POINTER_WALK = !switchOff("pointer", "off");
+/** The camera swings behind her while she follows a route; `?routecam=off` for A/B. */
+const ROUTE_CAMERA = !switchOff("routecam", "off");
+/** The destination's ink ring: its radii and lift (units), and seconds to ink in and to shrink out. */
+const MARK = { inner: 0.55, outer: 0.9, lift: 0.06, in: 0.15, out: 0.25 } as const;
+/**
+ * Following a route: plan again after less than `progress` units in `seconds`, round the people within `window` units
+ * of her; give up after `tries`.
+ */
+const STUCK = { seconds: 0.75, progress: 0.25, tries: 3, window: 32 } as const;
+/** A click that cannot be walked to shows a small × there for `seconds`. */
+const REFUSED = { seconds: 0.6, size: 1.3, bar: 0.22 } as const;
+
+/** The × for a refused click: two crossed bars, as two instances of the dust's own material (no shader of its own). */
+function createRefusedMark(palette: MaterialSource): THREE.InstancedMesh {
+  const geometry = new THREE.BoxGeometry(REFUSED.size, 0.05, REFUSED.bar);
+  const mark = new THREE.InstancedMesh(geometry, palette.get("dust"), 2);
+  mark.name = "Refused mark";
+  mark.frustumCulled = false;
+  mark.castShadow = false;
+  mark.receiveShadow = false;
+  const hidden = new THREE.Matrix4().makeScale(0, 0, 0);
+  mark.setMatrixAt(0, hidden);
+  mark.setMatrixAt(1, hidden);
+  return mark;
+}
+
+/** The destination ring: one instance of the dust's own material, so it adds no shader of its own. */
+function createRouteMark(palette: MaterialSource): THREE.InstancedMesh {
+  const geometry = new THREE.RingGeometry(MARK.inner, MARK.outer, 32).rotateX(-Math.PI / 2);
+  const mark = new THREE.InstancedMesh(geometry, palette.get("dust"), 1);
+  mark.name = "Route mark";
+  mark.frustumCulled = false;
+  mark.castShadow = false;
+  mark.receiveShadow = false;
+  mark.setMatrixAt(0, new THREE.Matrix4().makeScale(0, 0, 0));
+  return mark;
+}
 /**
  * Dust puffs, as the reference's footstep particles: none on take-off; a pair on landing; while moving over the ground
  * faster than about half the jog, a try every half second that comes good every other time (the reference tosses a
@@ -491,6 +534,23 @@ export class CourierController {
   private readonly gaitInput = { dt: 0, distance: 0, speed: 0, heading: 0, y: 0, reduced: false, airborne: false, compact: false };
   /** Seconds a Space press stays queued, so a press just before landing still jumps. */
   private jumpBuffer = 0;
+  /** Click a spot (walkTo.ts): the route she follows, where it ends, re-plans so far, and her progress check. */
+  private route: RouteFollower | null = null;
+  private routeGoal: Point | null = null;
+  private routeReplans = 0;
+  private readonly routeCheck = { x: 0, z: 0, seconds: 0 };
+  /** A short right click jumps, as Space does; read once by the next fixed step. */
+  private pointerJump = false;
+  /** The destination ring, how far it is shown (0..1), and where (island-local). */
+  private readonly mark: THREE.InstancedMesh;
+  private markShow = 0;
+  private readonly markAt = { x: 0, y: 0, z: 0 };
+  private readonly markMatrix = new THREE.Matrix4();
+  /** The × for a refused click, where it is (island-local) and the seconds it has left. */
+  private readonly refused: THREE.InstancedMesh;
+  private readonly refusedAt = { x: 0, y: 0, z: 0, left: 0 };
+  private readonly refusedTurn = new THREE.Quaternion();
+  private readonly raycaster = new THREE.Raycaster();
   /** Puffs kicked up by landings and brisk steps (world coordinates). */
   private readonly dust: Dust;
   /** Time towards the next step puff, the tries so far (every other one puffs) and the foot of the last one (±1). */
@@ -541,6 +601,8 @@ export class CourierController {
     if (options.freeRoam) this.courier.rig.key.visible = false;
     this.beacon = createBeacon(options.palette);
     this.dust = createDust(options.palette);
+    this.mark = createRouteMark(options.palette);
+    this.refused = createRefusedMark(options.palette);
     this.plane = createPlaneModel("cream-copper", "world");
     this.plane.group.name = "courierPlane";
     this.plane.group.rotation.order = "YXZ";
@@ -553,6 +615,16 @@ export class CourierController {
   }
 
   get mode(): CourierMode { return this.currentMode; }
+
+  /** Ready the home island's route search a slice at a time (at most `budgetMs`); true once it is all ready. */
+  warmRoutes(budgetMs: number): boolean {
+    return warmRouteGrid(this.homeWorld, budgetMs);
+  }
+
+  /** What start() adds to the world on foot: her figure and her dust. Their shaders can be compiled before she is first drawn. */
+  walkObjects(): THREE.Object3D[] {
+    return [this.courier.group, this.dust.mesh, this.mark, this.refused];
+  }
 
   /** Whether she is on foot and off the ground (mid-jump). */
   get airborne(): boolean { return this.currentMode === "walk" && !this.walker.grounded; }
@@ -567,7 +639,7 @@ export class CourierController {
     this.feedback = null;
     this.clock.reset();
     this.runner.reset(this.now());
-    this.options.world.add(this.courier.group, this.dust.mesh);
+    this.options.world.add(this.courier.group, this.dust.mesh, this.mark, this.refused);
     if (!this.options.freeRoam) this.options.world.add(this.beacon, this.plane.group);
 
     if (!this.options.keys && !this.ownKeys && typeof window !== "undefined") {
@@ -590,7 +662,8 @@ export class CourierController {
     }
     const canvas = this.options.canvas;
     if (canvas && !this.detachFollowInput) {
-      this.detachFollowInput = attachFollowInput(canvas, this.follow, () => this.started && this.currentMode === "walk" && !this.suspended);
+      this.detachFollowInput = attachFollowInput(canvas, this.follow, () => this.started && this.currentMode === "walk" && !this.suspended,
+        POINTER_WALK ? this.onPointerClick : undefined);
     }
     this.enterWalk(this.spawnPose, this.spawnPose.heading, FOLLOW.swoopSeconds);
     this.updateBeacon(this.runner.snapshot(this.now()));
@@ -608,7 +681,8 @@ export class CourierController {
     }
     this.detachFollowInput?.();
     this.detachFollowInput = null;
-    this.options.world.remove(this.courier.group, this.beacon, this.plane.group, this.dust.mesh);
+    this.cancelRoute(true);
+    this.options.world.remove(this.courier.group, this.beacon, this.plane.group, this.dust.mesh, this.mark, this.refused);
     this.dust.clear();
     this.latch.disable();
     // While playing the orbit controls are off; leave them usable (CityScene restores its own settings anyway).
@@ -625,7 +699,7 @@ export class CourierController {
   setSuspended(suspended: boolean): void {
     this.suspended = suspended;
     this.ownKeys?.setSuspended(suspended);
-    if (suspended) this.drainInteract();
+    if (suspended) { this.drainInteract(); this.cancelRoute(); this.pointerJump = false; }
     // A frozen flight is drawn exactly where it stopped, from this frame on.
     if (suspended && this.currentMode === "fly") copyPose(this.prevFlight, this.flightPose());
   }
@@ -652,6 +726,8 @@ export class CourierController {
     if (this.currentMode === "walk") {
       this.poseCourier(animationDt);
       this.animateGait(animationDt, nowMs);
+      this.showMark(animationDt);
+      this.showRefused(animationDt);
       this.followWalkCamera(animationDt);
       this.settlePlane(animationDt);
       this.easeFov(FOLLOW.fov, animationDt);
@@ -808,6 +884,11 @@ export class CourierController {
     disposeModel(this.courier.group);
     disposeModel(this.beacon);
     this.dust.dispose();
+    // The ring's geometry is its own; its material is the palette's dust and is not.
+    this.mark.geometry.dispose();
+    this.mark.dispose();
+    this.refused.geometry.dispose();
+    this.refused.dispose();
     // The plane's two materials are its own (the town palette's are shared and must never be disposed here).
     const materials = new Set<THREE.Material>();
     this.plane.group.traverse((object) => {
@@ -824,6 +905,7 @@ export class CourierController {
   private enterFly(): void {
     if (this.currentMode === "fly") return;
     const pad = this.padOf();
+    this.cancelRoute(true);
     this.currentMode = "fly";
     this.drainInteract();
     this.courier.group.visible = false;
@@ -840,6 +922,7 @@ export class CourierController {
 
   /** Stand the courier at island-local (x, z) facing `heading`, show it, and take the camera back (also used after landing). */
   private enterWalk(position: { x: number; z: number }, heading: number, swoopSeconds = 0): void {
+    this.cancelRoute(true);
     this.currentMode = "walk";
     this.drainInteract();
     this.resetWalker(this.walker, position.x, position.z, heading);
@@ -1041,11 +1124,21 @@ export class CourierController {
     const live = this.suspended ? null : keys;
     const walker = this.walker;
     this.capturePrevWalk();
-    if (live?.takeJump?.()) this.jumpBuffer = JUMP_BUFFER_SECONDS;
+    if (live?.takeJump?.() || this.takePointerJump()) this.jumpBuffer = JUMP_BUFFER_SECONDS;
+    let forward = live?.forward ?? 0, strafe = live?.strafe ?? 0, cameraYaw = this.cameraYaw;
+    // A route steers her as a world direction (cameraYaw 0: forward is −Z, strafe +X); any movement key takes over.
+    if (this.route) {
+      if (forward !== 0 || strafe !== 0) this.cancelRoute();
+      else {
+        const way = this.route.steer(walker.x, walker.z, walker.speed);
+        if (way) { forward = -way.dz; strafe = way.dx; cameraYaw = 0; }
+        else if (walker.speed < 0.05) this.cancelRoute();
+      }
+    }
     const result = stepWalker(walker, {
-      forward: live?.forward ?? 0, strafe: live?.strafe ?? 0, run: live?.run ?? false, cameraYaw: this.cameraYaw,
-      jump: this.jumpBuffer > 0,
+      forward, strafe, run: live?.run ?? false, cameraYaw, jump: this.jumpBuffer > 0, slip: SLIP_ROUND,
     }, dt, this.stepWorld());
+    if (this.route) this.watchRoute(dt);
     this.jumpBuffer = result.jumped ? 0 : Math.max(0, this.jumpBuffer - dt);
     if (result.jumped) this.options.onJump?.();
     if (result.landed) {
@@ -1348,8 +1441,163 @@ export class CourierController {
   }
 
   /** The follow camera tracks what is drawn (blended between fixed steps), so it moves as smoothly as the courier. */
+  // --- click a spot (walkTo.ts) -------------------------------------------------------------------------------------
+
+  /** A still click on the canvas while walking: left walks her to the spot, right jumps. */
+  private readonly onPointerClick = (button: 0 | 2, clientX: number, clientY: number): void => {
+    if (button === 2) { this.pointerJump = true; return; }
+    this.walkToScreen(clientX, clientY);
+  };
+
+  private takePointerJump(): boolean {
+    const value = this.pointerJump;
+    this.pointerJump = false;
+    return value;
+  }
+
+  /**
+   * Walk her to the ground under a point on the canvas. The camera's ray stops at the first thing it meets (the
+   * ground, a house front, a roof, a tree's crown: the camera world's own test); that spot moves to the nearest ground
+   * she can stand on (a click on the river finds the quay). The sky, the sea past the island, or a spot under her feet
+   * do nothing.
+   */
+  walkToScreen(clientX: number, clientY: number): boolean {
+    const canvas = this.options.canvas;
+    if (!this.started || this.currentMode !== "walk" || this.suspended || !canvas) return false;
+    const rect = canvas.getBoundingClientRect();
+    if (!(rect.width > 0) || !(rect.height > 0)) return false;
+    const pointer = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+    this.raycaster.setFromCamera(pointer, this.options.camera);
+    const { origin, direction } = this.raycaster.ray;
+    const offset = this.offset();
+    const reach = 600;
+    const from = { x: origin.x - offset.x, y: origin.y - offset.y, z: origin.z - offset.z };
+    const to = { x: from.x + direction.x * reach, y: from.y + direction.y * reach, z: from.z + direction.z * reach };
+    const sight = this.currentIsland === "home" ? this.homeCameraWorld : this.lanternfallCameraWorld;
+    const clear = sight ? sight.clearFraction(from, to, 0) : 1;
+    if (!(clear < 1)) return false;
+    const hitX = from.x + (to.x - from.x) * clear, hitZ = from.z + (to.z - from.z) * clear;
+    const spot = nearestStandable(this.walkWorld, hitX, hitZ);
+    // Under her feet: nothing to do, and nothing to say.
+    if (spot && Math.hypot(spot.x - this.walker.x, spot.z - this.walker.z) < ROUTE.minDistance) return false;
+    if (spot && this.walkTo(spot.x, spot.z)) return true;
+    // Ground she cannot reach from here: a brief × where the click landed.
+    this.refuse(hitX, hitZ);
+    return false;
+  }
+
+  /** Debug and tests: show the refused-click × at island-local (x, z). */
+  refuseAt(x: number, z: number): void {
+    if (this.started && this.currentMode === "walk" && Number.isFinite(x) && Number.isFinite(z)) this.refuse(x, z);
+  }
+
+  /** Show the × at island-local (x, z) for REFUSED.seconds. */
+  private refuse(x: number, z: number): void {
+    const surface = this.walkWorld.surfaceAt(x, z);
+    this.refusedAt.x = x;
+    this.refusedAt.z = z;
+    this.refusedAt.y = surface.walkable ? surface.height : Math.max(surface.height, 0);
+    this.refusedAt.left = REFUSED.seconds;
+  }
+
+  /** The × pops up, holds, and shrinks away (at once under reduced motion: just shown, then gone). */
+  private showRefused(dt: number): void {
+    const at = this.refusedAt;
+    if (at.left <= 0) return;
+    at.left = Math.max(0, at.left - dt);
+    const t = 1 - at.left / REFUSED.seconds;
+    const s = at.left <= 0 ? 0 : this.reducedMotion() ? 1 : Math.min(1, t / 0.2, at.left / 0.2);
+    const offset = this.offset();
+    for (const [i, angle] of [[0, Math.PI / 4], [1, -Math.PI / 4]] as const) {
+      this.refusedTurn.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, angle);
+      this.markMatrix.compose(
+        this.scratch.set(at.x + offset.x, at.y + offset.y + MARK.lift, at.z + offset.z), this.refusedTurn, new THREE.Vector3(s, s, s),
+      );
+      this.refused.setMatrixAt(i, this.markMatrix);
+    }
+    this.refused.instanceMatrix.needsUpdate = true;
+  }
+
+  /**
+   * People and pets near her, judged as they stand now, for re-planning round whoever is in the way. Only within
+   * STUCK.window units: further off they will have moved on by the time she gets there.
+   */
+  private peopleNear(): ((x: number, z: number) => boolean) | undefined {
+    const people = this.options.people;
+    if (!people || this.currentIsland !== "home") return undefined;
+    const walker = this.walker;
+    return (x, z) => Math.hypot(x - walker.x, z - walker.z) <= STUCK.window && people(x, z, WALK.radius);
+  }
+
+  /** Walk her to island-local (x, z) by herself, round whatever is in the way. Debug, tests and clicks. */
+  walkTo(x: number, z: number): boolean {
+    if (!this.started || this.currentMode !== "walk" || !Number.isFinite(x) || !Number.isFinite(z)) return false;
+    if (Math.hypot(x - this.walker.x, z - this.walker.z) < ROUTE.minDistance) return false;
+    this.routeReplans = 0;
+    return this.planRoute({ x, z });
+  }
+
+  private planRoute(goal: Point, busy?: (x: number, z: number) => boolean): boolean {
+    const walker = this.walker;
+    const route = findRoute(this.walkWorld, { x: walker.x, z: walker.z }, goal, busy);
+    if (!route) { this.cancelRoute(); return false; }
+    this.route = new RouteFollower(route.points);
+    this.routeGoal = goal;
+    const end = this.route.end;
+    this.markAt.x = end.x;
+    this.markAt.z = end.z;
+    this.markAt.y = this.walkWorld.surfaceAt(end.x, end.z).height;
+    this.routeCheck.x = walker.x;
+    this.routeCheck.z = walker.z;
+    this.routeCheck.seconds = 0;
+    return true;
+  }
+
+  /** Held up (a person in the way, a corner the route grazed): plan again from here, a few times, then give up. */
+  private watchRoute(dt: number): void {
+    const check = this.routeCheck;
+    check.seconds += dt;
+    if (check.seconds < STUCK.seconds) return;
+    const walker = this.walker;
+    const progress = Math.hypot(walker.x - check.x, walker.z - check.z);
+    check.x = walker.x;
+    check.z = walker.z;
+    check.seconds = 0;
+    if (progress >= STUCK.progress || !this.route || !this.routeGoal) return;
+    // Already letting go onto the spot: that is arriving, not being stuck.
+    if (this.route.steer(walker.x, walker.z, walker.speed) === null) return;
+    this.routeReplans += 1;
+    if (this.routeReplans > STUCK.tries) { this.cancelRoute(); return; }
+    // Round whoever is in the way now; if that finds nothing, the plain way again.
+    if (!this.planRoute(this.routeGoal, this.peopleNear()) && this.routeGoal) this.planRoute(this.routeGoal);
+  }
+
+  /** Stop following (the ring shrinks away, or goes at once with `now`). */
+  private cancelRoute(now = false): void {
+    this.route = null;
+    this.routeGoal = null;
+    if (now) { this.markShow = 0; this.mark.setMatrixAt(0, this.markMatrix.makeScale(0, 0, 0)); this.mark.instanceMatrix.needsUpdate = true; }
+  }
+
+  /** True while she is walking a route by herself (debug and tests). */
+  get routing(): boolean { return this.route !== null; }
+
+  /** The ring inks in over MARK.in seconds while a route is followed and shrinks out over MARK.out after. */
+  private showMark(dt: number): void {
+    const target = this.route ? 1 : 0;
+    if (this.markShow === target && target === 0) return;
+    if (this.reducedMotion()) this.markShow = target;
+    else if (target > this.markShow) this.markShow = Math.min(1, this.markShow + dt / MARK.in);
+    else this.markShow = Math.max(0, this.markShow - dt / MARK.out);
+    const offset = this.offset();
+    const s = this.markShow * (2 - this.markShow);
+    this.markMatrix.makeScale(s, s, s).setPosition(this.markAt.x + offset.x, this.markAt.y + offset.y + MARK.lift, this.markAt.z + offset.z);
+    this.mark.setMatrixAt(0, this.markMatrix);
+    this.mark.instanceMatrix.needsUpdate = true;
+  }
+
   private followWalkCamera(dt: number): void {
-    this.follow.update(dt, this.followSubject(), this.reducedMotion());
+    this.follow.update(dt, this.followSubject(), this.reducedMotion(), ROUTE_CAMERA && this.route !== null);
     this.fadeWhenPinned(dt);
   }
 
@@ -1426,6 +1674,7 @@ export class CourierController {
   private placeCourierNear(centre: Vec3, radius: number, maxDy: number): void {
     const spot = this.findSpot(centre, radius, maxDy - TELEPORT_DY_MARGIN);
     if (!spot) return;
+    this.cancelRoute(true);
     const walker = this.walker;
     walker.x = spot.x;
     walker.y = spot.y;

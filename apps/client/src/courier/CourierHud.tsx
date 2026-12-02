@@ -80,7 +80,7 @@ export function CourierHud({ hud, time, guideOpen = false, onGuide, mapOpen = fa
       </div>
     </header>
     <button className="island-map-button" onMouseDown={keepTownFocus} onClick={onLookAround}>VIEW THE ISLAND ↗</button>
-    <div className="courier-hint">WASD WALK · SHIFT RUN · SPACE JUMP · DRAG LOOK · SCROLL ZOOM</div>
+    <div className="courier-hint">CLICK OR WASD WALK · SHIFT RUN · SPACE JUMP · DRAG LOOK · SCROLL ZOOM</div>
   </>;
   const currentKind = TASKS[task.taskIndex]?.steps[task.stepIndex]?.kind;
   const markerX = clampPercent(marker.x);

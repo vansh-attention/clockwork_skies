@@ -4,7 +4,8 @@ import { COURIER_SIZE } from "./size";
 
 /** forward/strafe in [-1, 1]; cameraYaw is the direction the camera looks, radians: 0 faces −Z, positive turns toward +X. */
 /** `jump` asks for a jump on this step (taken only when standing). */
-export type WalkInput = { forward: number; strafe: number; run: boolean; cameraYaw: number; jump?: boolean };
+/** `slip` (default on): steer round small things and corners in her path rather than stopping on them (see slipAngle). */
+export type WalkInput = { forward: number; strafe: number; run: boolean; cameraYaw: number; jump?: boolean; slip?: boolean };
 export type Walker = {
   x: number; y: number; z: number;
   /** Facing, same convention as cameraYaw, wrapped to (−PI, PI]. */
@@ -26,6 +27,8 @@ export type Walker = {
   grounded: boolean;
   /** The ground height the walker last stood on: it may land on anything up to a kerb above it, but never jump off a terrace. */
   baseY: number;
+  /** The side she last stepped round something on (−1, 0 none, 1), kept while it lasts so she never dithers between sides. */
+  slipSide?: number;
 };
 
 export const WALK = {
@@ -51,6 +54,18 @@ const STEP = 1 / 60;
 const MAX_SUBSTEPS = 30;
 const MOVING_SPEED = 0.5;
 const TURN_SHARPNESS = 12;
+/**
+ * Slipping round things. Each step she looks `look` units along the way she is asked to go (about a third of a second
+ * at a walk). When something stands there but the way is open again `beyond` units on (a lamp, bollard, bin, tree,
+ * a person or a house corner, not a wall), she bends her path by the least of `angles` that clears it, turning her
+ * velocity toward it at most `turnRate` radians a second. A wall still stops her, and sliding along one is unchanged.
+ */
+const SLIP = {
+  look: [0.6, 1.2, 1.8, 2.4],
+  beyond: [5, 7],
+  angles: [10, 20, 30, 40, 50, 60].map((degrees) => (degrees * Math.PI) / 180),
+  turnRate: 7,
+} as const;
 const TAU = Math.PI * 2;
 const EPSILON = 1e-9;
 
@@ -88,6 +103,37 @@ function clearanceAt(x: number, z: number, world: WalkWorld): number {
 
 type SubstepResult = { blocked: boolean; jumped: boolean; landed: boolean };
 
+/** True when she could stand at (x, z): walkable ground within a step of her feet, her body clear. */
+function standable(walker: Walker, x: number, z: number, world: WalkWorld): boolean {
+  const surface = world.surfaceAt(x, z);
+  return surface.walkable && Math.abs(surface.height - walker.y) <= WALK.maxStep && !world.blocked(x, z, WALK.radius);
+}
+
+/** True when every look-ahead point along unit direction (ux, uz) is standable. */
+function pathClear(walker: Walker, ux: number, uz: number, world: WalkWorld): boolean {
+  for (const d of SLIP.look) if (!standable(walker, walker.x + ux * d, walker.z + uz * d, world)) return false;
+  return true;
+}
+
+/**
+ * The angle (radians, signed) to bend unit direction (ux, uz) by to pass something small in her way; 0 when the way
+ * is clear, when it is a wall (still shut further on), or when no bend up to the largest of SLIP.angles clears it.
+ */
+function slipAngle(walker: Walker, ux: number, uz: number, world: WalkWorld): number {
+  if (pathClear(walker, ux, uz, world)) { walker.slipSide = 0; return 0; }
+  if (!SLIP.beyond.some((d) => standable(walker, walker.x + ux * d, walker.z + uz * d, world))) { walker.slipSide = 0; return 0; }
+  const preferred = walker.slipSide === -1 ? -1 : 1;
+  for (const angle of SLIP.angles) {
+    for (const side of [preferred, -preferred]) {
+      const a = side * angle;
+      const c = Math.cos(a), s = Math.sin(a);
+      if (pathClear(walker, ux * c - uz * s, ux * s + uz * c, world)) { walker.slipSide = side; return a; }
+    }
+  }
+  walker.slipSide = 0;
+  return 0;
+}
+
 function substep(walker: Walker, input: WalkInput, world: WalkWorld): SubstepResult {
   let jumped = false;
   if (input.jump === true && walker.grounded) {
@@ -111,6 +157,25 @@ function substep(walker: Walker, input: WalkInput, world: WalkWorld): SubstepRes
   const top = input.run ? WALK.runSpeed : WALK.walkSpeed;
   const response = length < 1e-6 ? WALK.brake : WALK.accel;
   const rate = walker.grounded ? response : response * WALK.airControl;
+  // Something small ahead: bend the way she is asked to go round it, and turn what she already carries with it so
+  // she curves past rather than walking into it first.
+  const slip = input.slip !== false && walker.grounded && length > 1e-6 && Number.isFinite(walker.x) && Number.isFinite(walker.z)
+    ? slipAngle(walker, dx / length, dz / length, world)
+    : 0;
+  if (slip !== 0) {
+    const c = Math.cos(slip), s = Math.sin(slip);
+    [dx, dz] = [dx * c - dz * s, dx * s + dz * c];
+    const turn = (vx: number, vz: number): [number, number] => {
+      const speed = Math.hypot(vx, vz);
+      if (speed < 1e-6) return [vx, vz];
+      const delta = wrapAngle(Math.atan2(dz, dx) - Math.atan2(vz, vx));
+      const step = clamp(delta, -SLIP.turnRate * STEP, SLIP.turnRate * STEP);
+      const tc = Math.cos(step), ts = Math.sin(step);
+      return [vx * tc - vz * ts, vx * ts + vz * tc];
+    };
+    [walker.vx, walker.vz] = turn(walker.vx, walker.vz);
+    [walker.driveX, walker.driveZ] = turn(walker.driveX, walker.driveZ);
+  }
   walker.driveX = damp(finiteOrZero(walker.driveX), dx * top, rate, STEP);
   walker.driveZ = damp(finiteOrZero(walker.driveZ), dz * top, rate, STEP);
   walker.vx = damp(walker.vx, walker.driveX, rate, STEP);

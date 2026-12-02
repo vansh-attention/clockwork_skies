@@ -10,7 +10,7 @@ it("opens on a compact London island with walking and overview controls", () => 
   expect(html).toContain("TAKE A WALK");
   expect(html).toContain("VIEW THE ISLAND");
   expect(html).toContain("A painted little island, yours to wander.");
-  expect(html).toContain("WASD to walk · Drag to look · Scroll to zoom");
+  expect(html).toContain("Click or WASD to walk · Drag to look · Scroll to zoom");
   expect(html).not.toContain("ENTER THE CITY");
   expect(html).toContain("A PAINTED LONDON BY THE SEA");
   expect(html).toContain('data-phase="title"');

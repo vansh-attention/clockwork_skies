@@ -84,6 +84,11 @@ export const FOLLOW = {
   /** The drawn courier already glides over steps, so the target keeps up vertically too (a lagging target sinks the camera into stairs). */
   catchUpY: 0.3,
   rotate: { k60: 0.09, dragK60: 0.35 },
+  /**
+   * While she follows a clicked route the view swings round behind her at the reference camera's own rate (Messenger:
+   * 0.03 of the gap a frame), whichever way she is heading; not while the view is being dragged, nor under reduced motion.
+   */
+  routeK60: 0.03,
   recenter: { delay: 0.6, minSpeed: 1.2, minForwardness: 0.92, slow: 0.012, fast: 0.04 },
   zoomK60: 0.14,
   /** Pinned against a wall or terrace, the camera may come right in behind the head (over the shoulder). */
@@ -226,7 +231,8 @@ export class FollowCamera {
     this.place();
   }
 
-  update(dt: number, subject: FollowSubject, reduced: boolean): void {
+  /** `routing`: she is walking a clicked route by herself (FOLLOW.routeK60). */
+  update(dt: number, subject: FollowSubject, reduced: boolean, routing = false): void {
     if (!Number.isFinite(dt) || dt < 0) return;
     if (![subject.x, subject.y, subject.z, subject.heading, subject.vx, subject.vz].every(Number.isFinite)) return;
     const k = (k60: number) => (reduced ? 1 : easeFactor(k60, dt));
@@ -246,7 +252,8 @@ export class FollowCamera {
       const forwardness = (subject.vx * Math.sin(this.yaw) - subject.vz * Math.cos(this.yaw)) / speed;
       const alignment = fit(forwardness, recenter.minForwardness, 1, 0, 1);
       const weight = alignment * alignment * (3 - 2 * alignment);
-      const rate = fit(speed, recenter.minSpeed, WALK.runSpeed, recenter.slow, recenter.fast) * weight;
+      // On a clicked route her direction is not the keys' (there are none), so the view may follow it round.
+      const rate = routing ? FOLLOW.routeK60 : fit(speed, recenter.minSpeed, WALK.runSpeed, recenter.slow, recenter.fast) * weight;
       this.desiredYaw = lerpAngleFPS(this.desiredYaw, subject.heading, rate, dt);
       this.desiredPitch = lerpFPS(this.desiredPitch, FOLLOW.pitch, rate * 0.5, dt);
     }
@@ -416,17 +423,27 @@ type PointerLike = Event & { clientX?: number; clientY?: number; button?: number
 type WheelLike = Event & { deltaY?: number };
 type CaptureTarget = EventTarget & { setPointerCapture?: (id: number) => void; releasePointerCapture?: (id: number) => void };
 
+/** A still press: at most `clickSlopPx` of movement from where it went down, released within `clickMaxMs`. */
+export const WALK_POINTER = { clickMaxMs: 500, clickSlopPx: 6 } as const;
+/** A still click on the canvas: button 0 (left) or 2 (right), where it was released. */
+export type FollowClick = (button: 0 | 2, clientX: number, clientY: number) => void;
+
 /**
- * Drag to orbit and wheel to zoom, read from `target` (the game canvas) while `active()` is true. Returns a function
- * that removes the listeners.
+ * Drag to orbit and wheel to zoom, read from `target` (the game canvas) while `active()` is true. With `click`, a still
+ * left or right click (WALK_POINTER) is reported too, the right button also drags the view, and the context menu is
+ * kept off the canvas. Returns a function that removes the listeners.
  */
-export function attachFollowInput(target: CaptureTarget, follow: Pick<FollowCamera, "drag" | "endDrag" | "zoom">, active: () => boolean): () => void {
-  let last: { x: number; y: number; id: number } | null = null;
+export function attachFollowInput(
+  target: CaptureTarget, follow: Pick<FollowCamera, "drag" | "endDrag" | "zoom">, active: () => boolean,
+  click?: FollowClick, now: () => number = () => (typeof performance !== "undefined" ? performance.now() : Date.now()),
+): () => void {
+  let last: { x: number; y: number; id: number; button: 0 | 2; startX: number; startY: number; at: number; moved: boolean } | null = null;
   const down = (event: Event) => {
     const e = event as PointerLike;
+    const button = e.button ?? 0;
     // One pointer drives the view; a second finger neither restarts nor hijacks the drag.
-    if (last || !active() || (e.button ?? 0) !== 0 || e.clientX === undefined || e.clientY === undefined) return;
-    last = { x: e.clientX, y: e.clientY, id: e.pointerId ?? 0 };
+    if (last || !active() || (button !== 0 && !(click && button === 2)) || e.clientX === undefined || e.clientY === undefined) return;
+    last = { x: e.clientX, y: e.clientY, id: e.pointerId ?? 0, button: button === 2 ? 2 : 0, startX: e.clientX, startY: e.clientY, at: now(), moved: false };
     try { target.setPointerCapture?.(last.id); } catch { /* capture is a nicety (drags may leave the canvas) */ }
   };
   const move = (event: Event) => {
@@ -437,16 +454,23 @@ export function attachFollowInput(target: CaptureTarget, follow: Pick<FollowCame
     const dy = e.clientY - last.y;
     last.x = e.clientX;
     last.y = e.clientY;
+    if (Math.hypot(e.clientX - last.startX, e.clientY - last.startY) > WALK_POINTER.clickSlopPx) last.moved = true;
     if (dx !== 0 || dy !== 0) follow.drag(dx, dy);
   };
   const up = (event: Event) => {
     if (!last) return;
-    const id = (event as PointerLike).pointerId;
+    const e = event as PointerLike;
+    const id = e.pointerId;
     if (id !== undefined && id !== last.id) return;
     try { target.releasePointerCapture?.(last.id); } catch { /* already released */ }
+    const press = last;
     last = null;
     follow.endDrag();
+    const x = e.clientX ?? press.x, y = e.clientY ?? press.y;
+    const still = !press.moved && Math.hypot(x - press.startX, y - press.startY) <= WALK_POINTER.clickSlopPx;
+    if (click && event.type === "pointerup" && still && now() - press.at <= WALK_POINTER.clickMaxMs && active()) click(press.button, x, y);
   };
+  const menu = (event: Event) => { if (click && active()) event.preventDefault(); };
   const wheel = (event: Event) => {
     const e = event as WheelLike;
     if (!active() || e.deltaY === undefined) return;
@@ -459,7 +483,9 @@ export function attachFollowInput(target: CaptureTarget, follow: Pick<FollowCame
   target.addEventListener("pointercancel", up);
   target.addEventListener("lostpointercapture", up);
   target.addEventListener("wheel", wheel, { passive: false });
+  target.addEventListener("contextmenu", menu);
   return () => {
+    target.removeEventListener("contextmenu", menu);
     target.removeEventListener("pointerdown", down);
     target.removeEventListener("pointermove", move);
     target.removeEventListener("pointerup", up);

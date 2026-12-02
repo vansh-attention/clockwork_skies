@@ -96,7 +96,12 @@ export function CityGame() {
     const visibility = () => island.setVisible(!document.hidden);
     for (const type of ["pointerdown", "pointerup", "keydown"] as const) window.addEventListener(type, unlock, true);
     document.addEventListener("visibilitychange", visibility);
+    // Open the sound device while the title is idle, not inside the first press (it held "Take a walk" 0.7 s).
+    const prepare = () => island.prepare();
+    const hasIdle = typeof window.requestIdleCallback === "function";
+    const prepareHandle = hasIdle ? window.requestIdleCallback(prepare, { timeout: 4000 }) : window.setTimeout(prepare, 2000);
     return () => {
+      if (hasIdle) window.cancelIdleCallback(prepareHandle); else window.clearTimeout(prepareHandle);
       for (const type of ["pointerdown", "pointerup", "keydown"] as const) window.removeEventListener(type, unlock, true);
       document.removeEventListener("visibilitychange", visibility);
       island.dispose();
@@ -233,7 +238,7 @@ export function CityGame() {
 
   const district = focused === null ? null : DISTRICTS[focused] ?? null;
   const announcement = mode === "title" ? "" : mode === "play"
-    ? "Walking around Little Islands. WASD to move, drag to look, Escape for the guide."
+    ? "Walking around Little Islands. Click a spot or use WASD to move, drag to look, Escape for the guide."
     : district ? `Now viewing ${district.name}. ${districtLocation(district)}.` : "Viewing the whole town.";
   const setMotion = (value: boolean) => {
     setReducedMotion(value);
@@ -264,7 +269,7 @@ export function CityGame() {
       </div>
       <div className="title-footer">
         <span>POSTCARDS FROM A LITTLE ISLAND</span>
-        <small>WASD to walk · Drag to look · Scroll to zoom</small>
+        <small>Click or WASD to walk · Drag to look · Scroll to zoom</small>
         <span>A PAINTED LONDON BY THE SEA</span>
       </div>
     </section>}
@@ -313,10 +318,11 @@ export function CityGame() {
       <h2>{mode === "play" ? "Take a walk" : "How to look around"}</h2>
       <p>Follow the brick lanes, cross the river and find a quiet garden square. You can wander at your own pace or view the whole island from above.</p>
       {mode === "play" ? <dl className="controls">
+        <dt>Click the ground</dt><dd>Walk there (round houses and people)</dd>
         <dt>W A S D</dt><dd>Walk</dd>
         <dt>Shift</dt><dd>Run</dd>
-        <dt>Space</dt><dd>Jump (onto kerbs, steps and low walls)</dd>
-        <dt>Drag</dt><dd>Look around</dd>
+        <dt>Space / right click</dt><dd>Jump (onto kerbs, steps and low walls)</dd>
+        <dt>Drag / right-drag</dt><dd>Look around</dd>
         <dt>Scroll</dt><dd>Zoom</dd>
         <dt>Esc</dt><dd>Open or close this guide</dd>
         <dt>M</dt><dd>Sound on or off</dd>

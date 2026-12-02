@@ -247,7 +247,8 @@ const WALK_PROGRAM: readonly (readonly [number, number, number, boolean])[] = [
 const JUMP_STEPS = new Set([420, 570, 900, 930, 931, 932, 933, 934, 935, 936, 937, 938, 939, 1140]);
 const CAMERA_TURN_RATE = 0.18;
 
-function walkerRows(): Rows {
+/** `slip` off is the walker as first recorded (and what `?slip=0` plays); on, she also steps round small things. */
+function walkerRows(slip = false): Rows {
   const rows = new Rows([
     "step", "forward", "strafe", "run", "jump", "cameraYaw", "x", "y", "z", "heading", "vx", "vz", "driveX", "driveZ", "vy",
     "speed", "moving", "grounded", "baseY", "stride", "blocked", "jumped", "landed",
@@ -258,7 +259,7 @@ function walkerRows(): Rows {
     const time = step / 60;
     while (entry + 1 < WALK_PROGRAM.length && WALK_PROGRAM[entry + 1]![0] <= time) entry += 1;
     const [, forward, strafe, run] = WALK_PROGRAM[entry]!;
-    const input = { forward, strafe, run, jump: JUMP_STEPS.has(step), cameraYaw: START.heading + CAMERA_TURN_RATE * time };
+    const input = { forward, strafe, run, jump: JUMP_STEPS.has(step), cameraYaw: START.heading + CAMERA_TURN_RATE * time, slip };
     const result = stepWalker(walker, input, 1 / 60, world);
     rows.add([
       step, forward, strafe, run, input.jump, input.cameraYaw, walker.x, walker.y, walker.z, walker.heading, walker.vx, walker.vz,
@@ -501,6 +502,11 @@ describe("differential fixtures", () => {
     expect(world.surfaceAt(START.x, START.z).walkable && !world.blocked(START.x, START.z, WALK.radius)).toBe(true);
     check("walker", "stepWalker at 1/60 s for 20 s of scripted input from the free-roam spawn, on the walk world without people",
       walkerRows());
+  });
+
+  it("walkerSlip: the same walk, stepping round small things", () => {
+    check("walkerSlip", "The same scripted walk with slip on (walker.ts SLIP): she bends her path round small things in her way",
+      walkerRows(true));
   });
 
   it("gaitBaseLeg: the human gait on the base leg", () => {

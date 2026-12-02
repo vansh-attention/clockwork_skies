@@ -110,17 +110,26 @@ export class IslandAudio {
 
   get isMuted(): boolean { return this.muted; }
 
+  /**
+   * Make the sound card ahead of the first press, asleep (browsers only let a press wake it). Opening the sound device
+   * can hold the page for most of a second on Windows; done while the title is idle, the first press only wakes it.
+   * Silent either way. Safe to call more than once, or not at all.
+   */
+  prepare(): void {
+    if (this.context || typeof AudioContext === "undefined") return;
+    try {
+      this.build(new AudioContext());
+    } catch {
+      // No sound is better than no island.
+      this.dispose();
+    }
+  }
+
   /** Call from a click, touch or key: makes the sound (once) and wakes it. Safe to call on every one. */
   unlock(): void {
     if (!this.context) {
-      if (typeof AudioContext === "undefined") return;
-      try {
-        this.build(new AudioContext());
-      } catch {
-        // No sound is better than no island.
-        this.dispose();
-        return;
-      }
+      this.prepare();
+      if (!this.context) return;
     }
     const context = this.context;
     if (context && context.state !== "running") void context.resume().then(() => this.flush()).catch(() => {});

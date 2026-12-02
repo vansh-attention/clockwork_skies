@@ -453,7 +453,10 @@ function buildDistrict(batch: Batch, landmark: Landmark, kind: DistrictKind, ani
       // Tower Bridge in miniature: paired Gothic towers, pale blue suspension chains and high-level walkways.
       // The long axis crosses the canal radially. A road at y=2 and two ramps match the walk surface exactly.
       box("paving", 44, 0.3, 10, 0, 0.15, 0);
-      box("roof1", 44, 0.18, 7, 0, 0.38, 0);
+      // In London the bridge's street already draws the road at exactly this height (the model is lifted so its deck
+      // meets ROAD_LIFT), and two surfaces in one plane fight in the depth buffer: a sawtooth along the deck. There the
+      // street alone is the road.
+      if (!urban) box("roof1", 44, 0.18, 7, 0, 0.38, 0);
       for (const sign of [-1, 1]) {
         if (!urban) put("stone", wedge(4, 2, 10), sign * 22, -TOWER_BRIDGE.modelLift, 0, sign < 0 ? Math.PI : 0);
       }

@@ -362,3 +362,57 @@ describe("jumping", () => {
     expect(walker.y).toBeCloseTo(slope.surfaceAt(walker.x, 0).height, 6);
   });
 });
+
+describe("walker: slipping round small things", () => {
+  /** Flat open ground with one lamp post (a 0.45 circle) 10 units ahead of the origin, toward −Z. */
+  const lamp: WalkWorld = {
+    surfaceAt: () => ({ height: 0, walkable: true }),
+    blocked: (x, z, radius) => Math.hypot(x, z + 10) < 0.45 + radius,
+  };
+  /** Flat ground shut by a long wall across the way at z = −10. */
+  const wall: WalkWorld = {
+    surfaceAt: () => ({ height: 0, walkable: true }),
+    blocked: (_x, z, radius) => z < -10 + radius,
+  };
+  const ahead: WalkInput = { ...idle, forward: 1 };
+  const walk = (walker: Walker, worldIn: WalkWorld, input: WalkInput, steps: number) => {
+    let slowest = Infinity;
+    for (let i = 0; i < steps; i += 1) {
+      stepWalker(walker, input, DT, worldIn);
+      if (i > 60) slowest = Math.min(slowest, walker.speed);
+    }
+    return slowest;
+  };
+
+  it("walking straight at a lamp post, she curves past it at nearly full pace", () => {
+    const walker = createWalker(0, 0, lamp, 0);
+    const slowest = walk(walker, lamp, ahead, 180);
+    expect(walker.z).toBeLessThan(-14);
+    expect(slowest).toBeGreaterThan(WALK.walkSpeed * 0.8);
+    // And back on her line once past it.
+    expect(Math.abs(walker.x)).toBeLessThan(2.5);
+  });
+
+  it("without slipping she stops on the same lamp post (the walker as before, ?slip=0)", () => {
+    const walker = createWalker(0, 0, lamp, 0);
+    walk(walker, lamp, { ...ahead, slip: false }, 180);
+    expect(walker.z).toBeGreaterThan(-10);
+    expect(walker.speed).toBeLessThan(1);
+  });
+
+  it("still stops at a wall: only small things are stepped round", () => {
+    const walker = createWalker(0, 0, wall, 0);
+    walk(walker, wall, ahead, 180);
+    expect(walker.speed).toBeLessThan(1);
+    expect(Math.abs(walker.x)).toBeLessThan(0.5);
+    expect(wall.blocked(walker.x, walker.z, WALK.radius)).toBe(false);
+  });
+
+  it("never steps into anything to get round it", () => {
+    const walker = createWalker(0, 0, lamp, 0);
+    for (let i = 0; i < 180; i += 1) {
+      stepWalker(walker, ahead, DT, lamp);
+      expect(lamp.blocked(walker.x, walker.z, WALK.radius)).toBe(false);
+    }
+  });
+});
